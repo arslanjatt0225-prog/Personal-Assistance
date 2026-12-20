@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E1B4B"/>
+      <stop offset="50%" stop-color="#312E81"/>
+      <stop offset="100%" stop-color="#4C1D95"/>
+    </linearGradient>
+    <linearGradient id="bell" x1="150" y1="120" x2="350" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="55%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="check" x1="250" y1="140" x2="380" y2="270" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="190" fill="#6366F1" opacity="0.16"/>
+  <path d="M256 106c-14 0-26 11-26 26v14c-54 14-92 62-92 120v64l-26 30c-9 10-2 26 12 26h264c14 0 21-16 12-26l-26-30v-64c0-58-38-106-92-120v-14c0-15-12-26-26-26z" fill="url(#bell)"/>
+  <path d="M214 398c0 23 19 42 42 42s42-19 42-42h-84z" fill="#B45309"/>
+  <circle cx="332" cy="196" r="56" fill="url(#check)" stroke="#FFFFFF" stroke-width="14"/>
+  <path d="M306 196l18 18 36-36" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

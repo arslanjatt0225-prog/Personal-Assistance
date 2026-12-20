@@ -1,0 +1,6 @@
+{
+  "name": "Mera Reminder",
+  "description": "Personal life management system to plan, track, and achieve daily tasks, Islamic habits, challenges, finances, savings, social media, and reminders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

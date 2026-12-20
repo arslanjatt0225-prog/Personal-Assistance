@@ -1,0 +1,424 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Reusable Security Primitives ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Sensitive application data (tasks, finances, habits, reminders, push tokens)
+    // requires a verified email address.
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isDocOwner() {
+      return isVerifiedUser() && existing().userId == request.auth.uid;
+    }
+
+    function isIncomingOwner() {
+      return isVerifiedUser() && incoming().userId == request.auth.uid;
+    }
+
+    function isOwnerImmutable() {
+      return incoming().userId == existing().userId && incoming().createdAt == existing().createdAt;
+    }
+
+    function isValidStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isPositiveNum(val) {
+      return (val is int || val is float) && val > 0 && val <= 1000000000;
+    }
+
+    function isNonNegNum(val) {
+      return (val is int || val is float) && val >= 0 && val <= 1000000000;
+    }
+
+    // ---------- 1. USERS (Owner-only; readable pre-verification so onboarding works) ----------
+    function isValidUser(data) {
+      return data.keys().hasAll(['userId', 'name', 'email', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidStr(data.name, 1, 80)
+        && isValidStr(data.email, 3, 120)
+        && isOptStr(data, 'phone', 30)
+        && isOptStr(data, 'bio', 300)
+        && isOptStr(data, 'avatarUrl', 1000);
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(userId) && userId == request.auth.uid
+        && isValidUser(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(userId) && userId == request.auth.uid
+        && isValidUser(incoming())
+        && isOwnerImmutable()
+        && incoming().email == existing().email
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+    }
+
+    // ---------- 2. USER SETTINGS (Owner-only; readable pre-verification for theme/timezone) ----------
+    function isValidSettings(data) {
+      return data.keys().hasAll(['userId', 'theme', 'timezone', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && data.theme in ['light', 'dark', 'system']
+        && isValidStr(data.timezone, 2, 60)
+        && isOptStr(data, 'dateFormat', 20)
+        && isOptStr(data, 'timeFormat', 10)
+        && isOptStr(data, 'currency', 12);
+    }
+
+    match /userSettings/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(userId) && userId == request.auth.uid && isValidSettings(incoming());
+      allow update: if isSignedIn() && isValidId(userId) && userId == request.auth.uid && isValidSettings(incoming()) && isOwnerImmutable();
+      allow delete: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+    }
+
+    // ---------- 3. TASKS (Verified owner only) ----------
+    function isValidTask(data) {
+      return data.keys().hasAll(['userId', 'title', 'date', 'startTime', 'endTime', 'priority', 'status', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidStr(data.title, 1, 140)
+        && isOptStr(data, 'description', 1000)
+        && isValidStr(data.date, 10, 10)
+        && isValidStr(data.startTime, 5, 5)
+        && isValidStr(data.endTime, 5, 5)
+        && data.priority in ['low', 'medium', 'high', 'urgent']
+        && data.status in ['pending', 'in_progress', 'completed', 'missed', 'cancelled'];
+    }
+
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(taskId) && isIncomingOwner() && isValidTask(incoming());
+      allow update: if isValidId(taskId) && isDocOwner() && isValidTask(incoming()) && isOwnerImmutable();
+      allow delete: if isValidId(taskId) && isDocOwner();
+    }
+
+    // ---------- 4. DAILY TARGETS ----------
+    function isValidTarget(data) {
+      return data.keys().hasAll(['userId', 'title', 'date', 'progress', 'status', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidStr(data.title, 1, 140)
+        && isOptStr(data, 'description', 1000)
+        && (data.progress is int || data.progress is float) && data.progress >= 0 && data.progress <= 100
+        && data.status in ['pending', 'achieved', 'not_achieved'];
+    }
+
+    match /dailyTargets/{targetId} {
+      allow get: if isValidId(targetId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(targetId) && isIncomingOwner() && isValidTarget(incoming());
+      allow update: if isValidId(targetId) && isDocOwner() && isValidTarget(incoming()) && isOwnerImmutable();
+      allow delete: if isValidId(targetId) && isDocOwner();
+    }
+
+    // ---------- 5. HABITS & HABIT ENTRIES ----------
+    function isValidHabit(data) {
+      return data.keys().hasAll(['userId', 'name', 'category', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidStr(data.name, 1, 80)
+        && isValidStr(data.category, 1, 40);
+    }
+
+    match /habits/{habitId} {
+      allow get: if isValidId(habitId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(habitId) && isIncomingOwner() && isValidHabit(incoming());
+      allow update: if isValidId(habitId) && isDocOwner() && isValidHabit(incoming()) && isOwnerImmutable();
+      allow delete: if isValidId(habitId) && isDocOwner();
+    }
+
+    function isValidHabitEntry(data) {
+      return data.keys().hasAll(['userId', 'habitId', 'date', 'completed', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidId(data.habitId)
+        && isValidStr(data.date, 10, 10)
+        && data.completed is bool
+        && isOptStr(data, 'note', 400);
+    }
+
+    match /habitEntries/{entryId} {
+      allow get: if isValidId(entryId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(entryId) && isIncomingOwner() && isValidHabitEntry(incoming())
+        && exists(/databases/$(database)/documents/habits/$(incoming().habitId))
+        && get(/databases/$(database)/documents/habits/$(incoming().habitId)).data.userId == request.auth.uid;
+      allow update: if isValidId(entryId) && isDocOwner() && isValidHabitEntry(incoming()) && isOwnerImmutable();
+      allow delete: if isValidId(entryId) && isDocOwner();
+    }
+
+    // ---------- 6. CHALLENGES & APPEND-ONLY CHECK-INS ----------
+    function isValidChallenge(data) {
+      return data.keys().hasAll(['userId', 'name', 'type', 'durationDays', 'startDate', 'endDate', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidStr(data.name, 1, 120)
+        && data.type in ['7-day', '21-day', 'custom']
+        && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 365;
+    }
+
+    match /challenges/{challengeId} {
+      allow get: if isValidId(challengeId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(challengeId) && isIncomingOwner() && isValidChallenge(incoming());
+      allow update: if isValidId(challengeId) && isDocOwner() && isValidChallenge(incoming()) && isOwnerImmutable();
+      allow delete: if isValidId(challengeId) && isDocOwner();
+    }
+
+    function isValidChallengeEntry(data) {
+      return data.keys().hasAll(['userId', 'challengeId', 'date', 'status', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidId(data.challengeId)
+        && isValidStr(data.date, 10, 10)
+        && data.status in ['completed', 'missed']
+        && isOptStr(data, 'note', 500)
+        && isOptStr(data, 'proofUrl', 1000);
+    }
+
+    match /challengeEntries/{entryId} {
+      allow get: if isValidId(entryId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(entryId) && isIncomingOwner() && isValidChallengeEntry(incoming())
+        && exists(/databases/$(database)/documents/challenges/$(incoming().challengeId))
+        && get(/databases/$(database)/documents/challenges/$(incoming().challengeId)).data.userId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isValidId(entryId) && isDocOwner();
+    }
+
+    // ---------- 7. SOCIAL MEDIA POSTS ----------
+    function isValidSocialPost(data) {
+      return data.keys().hasAll(['userId', 'platform', 'title', 'status', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidStr(data.platform, 1, 40)
+        && isValidStr(data.title, 1, 140)
+        && data.status in ['idea', 'planned', 'scheduled', 'published', 'cancelled']
+        && isOptStr(data, 'publishedUrl', 1000);
+    }
+
+    match /socialMediaPosts/{postId} {
+      allow get: if isValidId(postId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(postId) && isIncomingOwner() && isValidSocialPost(incoming());
+      allow update: if isValidId(postId) && isDocOwner() && isValidSocialPost(incoming()) && isOwnerImmutable();
+      allow delete: if isValidId(postId) && isDocOwner();
+    }
+
+    // ---------- 8. FINANCIAL: RECEIVABLES, PAYABLES, APPEND-ONLY PAYMENTS ----------
+    function isValidMoneyRecord(data) {
+      return data.keys().hasAll(['userId', 'personName', 'originalAmount', 'reason', 'transactionDate', 'dueDate', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidStr(data.personName, 1, 100)
+        && isPositiveNum(data.originalAmount)
+        && (!( 'paidAmount' in data ) || isNonNegNum(data.paidAmount))
+        && (!( 'remainingAmount' in data ) || isNonNegNum(data.remainingAmount))
+        && (!( 'paidAmount' in data && 'remainingAmount' in data ) || (data.paidAmount + data.remainingAmount <= data.originalAmount + 0.01))
+        && isValidStr(data.reason, 1, 200)
+        && isValidStr(data.transactionDate, 10, 10)
+        && isValidStr(data.dueDate, 10, 10)
+        && isOptStr(data, 'phone', 30)
+        && isOptStr(data, 'notes', 500);
+    }
+
+    match /receivables/{recordId} {
+      allow get: if isValidId(recordId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(recordId) && isIncomingOwner() && isValidMoneyRecord(incoming());
+      allow update: if isValidId(recordId) && isDocOwner() && isValidMoneyRecord(incoming())
+        && isOwnerImmutable()
+        && incoming().originalAmount == existing().originalAmount;
+      allow delete: if isValidId(recordId) && isDocOwner();
+    }
+
+    match /payables/{recordId} {
+      allow get: if isValidId(recordId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(recordId) && isIncomingOwner() && isValidMoneyRecord(incoming());
+      allow update: if isValidId(recordId) && isDocOwner() && isValidMoneyRecord(incoming())
+        && isOwnerImmutable()
+        && incoming().originalAmount == existing().originalAmount;
+      allow delete: if isValidId(recordId) && isDocOwner();
+    }
+
+    function ownsParentMoneyRecord(recordId, direction) {
+      return (direction == 'receivable'
+          && exists(/databases/$(database)/documents/receivables/$(recordId))
+          && get(/databases/$(database)/documents/receivables/$(recordId)).data.userId == request.auth.uid)
+        || (direction == 'payable'
+          && exists(/databases/$(database)/documents/payables/$(recordId))
+          && get(/databases/$(database)/documents/payables/$(recordId)).data.userId == request.auth.uid);
+    }
+
+    function isValidPaymentTx(data) {
+      return data.keys().hasAll(['userId', 'recordId', 'direction', 'amount', 'date', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidId(data.recordId)
+        && data.direction in ['receivable', 'payable']
+        && isPositiveNum(data.amount)
+        && isValidStr(data.date, 10, 10)
+        && isOptStr(data, 'method', 40)
+        && isOptStr(data, 'note', 300);
+    }
+
+    match /paymentTransactions/{txId} {
+      allow get: if isValidId(txId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(txId) && isIncomingOwner() && isValidPaymentTx(incoming())
+        && ownsParentMoneyRecord(incoming().recordId, incoming().direction);
+      allow update: if false;
+      allow delete: if isValidId(txId) && isDocOwner();
+    }
+
+    // ---------- 9. FINANCIAL: INCOME & EXPENSES ----------
+    function isValidFinanceEntry(data) {
+      return data.keys().hasAll(['userId', 'amount', 'category', 'description', 'date', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isPositiveNum(data.amount)
+        && isValidStr(data.category, 1, 50)
+        && isValidStr(data.description, 1, 240)
+        && isValidStr(data.date, 10, 10)
+        && isOptStr(data, 'paymentMethod', 40)
+        && isOptStr(data, 'attachmentRef', 500);
+    }
+
+    match /income/{entryId} {
+      allow get: if isValidId(entryId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(entryId) && isIncomingOwner() && isValidFinanceEntry(incoming());
+      allow update: if isValidId(entryId) && isDocOwner() && isValidFinanceEntry(incoming()) && isOwnerImmutable();
+      allow delete: if isValidId(entryId) && isDocOwner();
+    }
+
+    match /expenses/{entryId} {
+      allow get: if isValidId(entryId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(entryId) && isIncomingOwner() && isValidFinanceEntry(incoming());
+      allow update: if isValidId(entryId) && isDocOwner() && isValidFinanceEntry(incoming()) && isOwnerImmutable();
+      allow delete: if isValidId(entryId) && isDocOwner();
+    }
+
+    // ---------- 10. FINANCIAL: SAVINGS GOALS & APPEND-ONLY LEDGER ----------
+    function isValidSavingsGoal(data) {
+      return data.keys().hasAll(['userId', 'title', 'targetAmount', 'startDate', 'targetDate', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidStr(data.title, 1, 100)
+        && isPositiveNum(data.targetAmount)
+        && (!( 'currentAmount' in data ) || isNonNegNum(data.currentAmount));
+    }
+
+    match /savingsGoals/{goalId} {
+      allow get: if isValidId(goalId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(goalId) && isIncomingOwner() && isValidSavingsGoal(incoming());
+      allow update: if isValidId(goalId) && isDocOwner() && isValidSavingsGoal(incoming()) && isOwnerImmutable();
+      allow delete: if isValidId(goalId) && isDocOwner();
+    }
+
+    function isValidSavingsTx(data) {
+      return data.keys().hasAll(['userId', 'goalId', 'type', 'amount', 'date', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidId(data.goalId)
+        && data.type in ['deposit', 'withdrawal']
+        && isPositiveNum(data.amount)
+        && isValidStr(data.date, 10, 10)
+        && isOptStr(data, 'note', 300);
+    }
+
+    match /savingsTransactions/{txId} {
+      allow get: if isValidId(txId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(txId) && isIncomingOwner() && isValidSavingsTx(incoming())
+        && exists(/databases/$(database)/documents/savingsGoals/$(incoming().goalId))
+        && get(/databases/$(database)/documents/savingsGoals/$(incoming().goalId)).data.userId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isValidId(txId) && isDocOwner();
+    }
+
+    // ---------- 11. REMINDERS ----------
+    function isValidReminder(data) {
+      return data.keys().hasAll(['userId', 'title', 'date', 'time', 'category', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidStr(data.title, 1, 140)
+        && isValidStr(data.date, 10, 10)
+        && isValidStr(data.time, 5, 5)
+        && isValidStr(data.category, 1, 40)
+        && isOptStr(data, 'description', 500);
+    }
+
+    match /reminders/{reminderId} {
+      allow get: if isValidId(reminderId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(reminderId) && isIncomingOwner() && isValidReminder(incoming());
+      allow update: if isValidId(reminderId) && isDocOwner() && isValidReminder(incoming()) && isOwnerImmutable();
+      allow delete: if isValidId(reminderId) && isDocOwner();
+    }
+
+    // ---------- 12. NOTIFICATION SETTINGS, PUSH TOKENS & HISTORY ----------
+    match /notificationSettings/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid
+        && incoming().userId == request.auth.uid
+        && incoming().keys().hasAll(['userId', 'updatedAt']);
+      allow update: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid
+        && incoming().userId == request.auth.uid
+        && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+    }
+
+    match /pushSubscriptions/{subId} {
+      allow get: if isValidId(subId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(subId) && isIncomingOwner()
+        && isValidStr(incoming().token, 10, 600)
+        && isOptStr(incoming(), 'deviceName', 80)
+        && isOptStr(incoming(), 'platform', 40)
+        && isOptStr(incoming(), 'userAgent', 220);
+      allow update: if isValidId(subId) && isDocOwner() && isOwnerImmutable()
+        && isValidStr(incoming().token, 10, 600)
+        && isOptStr(incoming(), 'deviceName', 80)
+        && isOptStr(incoming(), 'platform', 40);
+      allow delete: if isValidId(subId) && isDocOwner();
+    }
+
+    // Only the trusted Firebase Admin SDK backend can transition status to 'sent' or 'processing'.
+    match /notificationHistory/{notifId} {
+      allow get: if isValidId(notifId) && isDocOwner();
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(notifId) && isIncomingOwner()
+        && incoming().status in ['scheduled', 'failed']
+        && isValidStr(incoming().title, 1, 140)
+        && isOptStr(incoming(), 'body', 1000)
+        && isOptStr(incoming(), 'url', 500)
+        && isOptStr(incoming(), 'scheduledFor', 40);
+      allow update: if isValidId(notifId) && isDocOwner() && isOwnerImmutable()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'openedAt', 'scheduledFor', 'updatedAt'])
+        && incoming().status in ['opened', 'scheduled', 'cancelled'];
+      allow delete: if isValidId(notifId) && isDocOwner();
+    }
+  }
+}

@@ -1,0 +1,310 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "Authenticated user profile stored by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "bio": { "type": "string", "maxLength": 300 },
+        "avatarUrl": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "email", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "User Settings",
+      "description": "Regional, theme, and custom category preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "theme": { "type": "string", "enum": ["light", "dark", "system"] },
+        "timezone": { "type": "string", "maxLength": 60 },
+        "dateFormat": { "type": "string", "enum": ["YYYY-MM-DD", "DD/MM/YYYY", "MMM D, YYYY"] },
+        "timeFormat": { "type": "string", "enum": ["12h", "24h"] },
+        "currency": { "type": "string", "maxLength": 12 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "theme", "timezone", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Hourly daily planner task.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "startTime": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "endTime": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "category": { "type": "string", "maxLength": 40 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "missed", "cancelled"] },
+        "repeat": { "type": "string", "enum": ["once", "daily", "weekly", "monthly", "weekdays", "custom"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "date", "startTime", "endTime", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "DailyTarget": {
+      "title": "Daily Target",
+      "description": "Main or optional daily target with progress tracking.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "isMain": { "type": "boolean" },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "progress": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "achieved", "not_achieved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "date", "progress", "status", "createdAt", "updatedAt"]
+    },
+    "Habit": {
+      "title": "Islamic Habit Definition",
+      "description": "Prayer or custom Islamic habit definition.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "category", "createdAt", "updatedAt"]
+    },
+    "HabitEntry": {
+      "title": "Habit Daily Entry",
+      "description": "Daily completion record for a single habit and date.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "habitId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "completed": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "habitId", "date", "completed", "createdAt", "updatedAt"]
+    },
+    "Challenge": {
+      "title": "Challenge",
+      "description": "7-day, 21-day, or custom duration challenge.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["7-day", "21-day", "custom"] },
+        "durationDays": { "type": "number" },
+        "startDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "endDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "type", "durationDays", "startDate", "endDate", "createdAt", "updatedAt"]
+    },
+    "ChallengeEntry": {
+      "title": "Challenge Daily Check-In",
+      "description": "One daily check-in per challenge and date (deterministic ID prevents duplicates).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "challengeId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["completed", "missed"] },
+        "note": { "type": "string", "maxLength": 500 },
+        "proofUrl": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "challengeId", "date", "status", "createdAt", "updatedAt"]
+    },
+    "SocialMediaPost": {
+      "title": "Social Media Post",
+      "description": "Scheduled or published social media content item.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "platform": { "type": "string", "maxLength": 40 },
+        "title": { "type": "string", "maxLength": 140 },
+        "status": { "type": "string", "enum": ["idea", "planned", "scheduled", "published", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "platform", "title", "status", "createdAt", "updatedAt"]
+    },
+    "MoneyRecord": {
+      "title": "Receivable or Payable Record",
+      "description": "Money owed to or owed by the user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "personName": { "type": "string", "maxLength": 100 },
+        "originalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["unpaid", "partially_paid", "fully_paid", "overdue"] },
+        "reason": { "type": "string", "maxLength": 200 },
+        "transactionDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "dueDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "personName", "originalAmount", "reason", "transactionDate", "dueDate", "createdAt", "updatedAt"]
+    },
+    "PaymentTransaction": {
+      "title": "Payment Transaction",
+      "description": "Immutable partial or full payment entry linked to a receivable or payable.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "recordId": { "type": "string", "maxLength": 128 },
+        "direction": { "type": "string", "enum": ["receivable", "payable"] },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "method": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "recordId", "direction", "amount", "date", "createdAt", "updatedAt"]
+    },
+    "FinanceEntry": {
+      "title": "Income or Expense Entry",
+      "description": "Personal cash flow record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "category": { "type": "string", "maxLength": 50 },
+        "description": { "type": "string", "maxLength": 240 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "paymentMethod": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "amount", "category", "description", "date", "createdAt", "updatedAt"]
+    },
+    "SavingsGoal": {
+      "title": "Savings Goal",
+      "description": "Savings target with balance maintained via transaction ledger.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 100 },
+        "targetAmount": { "type": "number" },
+        "currentAmount": { "type": "number" },
+        "startDate": { "type": "string" },
+        "targetDate": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "targetAmount", "createdAt", "updatedAt"]
+    },
+    "SavingsTransaction": {
+      "title": "Savings Transaction",
+      "description": "Deposit or withdrawal record linked to a savings goal.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "goalId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["deposit", "withdrawal"] },
+        "amount": { "type": "number" },
+        "date": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "goalId", "type", "amount", "date", "createdAt", "updatedAt"]
+    },
+    "Reminder": {
+      "title": "Custom Reminder",
+      "description": "One-time or recurring reminder.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 140 },
+        "date": { "type": "string" },
+        "time": { "type": "string" },
+        "timezone": { "type": "string", "maxLength": 60 },
+        "category": { "type": "string", "maxLength": 40 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "date", "time", "category", "createdAt", "updatedAt"]
+    },
+    "NotificationSettings": {
+      "title": "Notification Settings",
+      "description": "Per-user push notification preferences and quiet hours.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "enabled": { "type": "boolean" },
+        "soundEnabled": { "type": "boolean" },
+        "vibrationEnabled": { "type": "boolean" },
+        "quietHoursEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "enabled", "createdAt", "updatedAt"]
+    },
+    "PushSubscription": {
+      "title": "FCM Push Subscription",
+      "description": "Device FCM token registration.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "token": { "type": "string", "maxLength": 600 },
+        "deviceLabel": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "token", "createdAt", "updatedAt"]
+    },
+    "NotificationHistory": {
+      "title": "Notification History",
+      "description": "Delivery history record for scheduled/sent/failed/opened notifications.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 140 },
+        "status": { "type": "string", "enum": ["scheduled", "processing", "sent", "failed", "opened", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "Private user profiles isolated by Auth UID." },
+    "/userSettings/{userId}": { "schema": { "$ref": "#/entities/UserSettings" }, "description": "Theme, timezone, currency, and custom categories." },
+    "/tasks/{taskId}": { "schema": { "$ref": "#/entities/Task" }, "description": "Daily planner tasks scoped by userId." },
+    "/dailyTargets/{targetId}": { "schema": { "$ref": "#/entities/DailyTarget" }, "description": "Daily targets and progress updates scoped by userId." },
+    "/habits/{habitId}": { "schema": { "$ref": "#/entities/Habit" }, "description": "Prayer and custom Islamic habit definitions." },
+    "/habitEntries/{entryId}": { "schema": { "$ref": "#/entities/HabitEntry" }, "description": "Historical daily habit logs keyed deterministically by userId_habitId_date." },
+    "/challenges/{challengeId}": { "schema": { "$ref": "#/entities/Challenge" }, "description": "7-day, 21-day, and custom challenges." },
+    "/challengeEntries/{entryId}": { "schema": { "$ref": "#/entities/ChallengeEntry" }, "description": "Daily challenge check-ins keyed by userId_challengeId_date." },
+    "/socialMediaPosts/{postId}": { "schema": { "$ref": "#/entities/SocialMediaPost" }, "description": "Social media content posts and published URLs." },
+    "/receivables/{recordId}": { "schema": { "$ref": "#/entities/MoneyRecord" }, "description": "Money owed to the user." },
+    "/payables/{recordId}": { "schema": { "$ref": "#/entities/MoneyRecord" }, "description": "Money owed by the user." },
+    "/paymentTransactions/{txId}": { "schema": { "$ref": "#/entities/PaymentTransaction" }, "description": "Append-only partial/full payment history." },
+    "/income/{entryId}": { "schema": { "$ref": "#/entities/FinanceEntry" }, "description": "Personal income records." },
+    "/expenses/{entryId}": { "schema": { "$ref": "#/entities/FinanceEntry" }, "description": "Personal expense records." },
+    "/savingsGoals/{goalId}": { "schema": { "$ref": "#/entities/SavingsGoal" }, "description": "Savings goals." },
+    "/savingsTransactions/{txId}": { "schema": { "$ref": "#/entities/SavingsTransaction" }, "description": "Savings deposit/withdrawal ledger." },
+    "/reminders/{reminderId}": { "schema": { "$ref": "#/entities/Reminder" }, "description": "Custom reminders and recurrence rules." },
+    "/notificationSettings/{userId}": { "schema": { "$ref": "#/entities/NotificationSettings" }, "description": "Push notification preferences and quiet hours." },
+    "/pushSubscriptions/{subId}": { "schema": { "$ref": "#/entities/PushSubscription" }, "description": "Registered FCM browser/device tokens." },
+    "/notificationHistory/{notifId}": { "schema": { "$ref": "#/entities/NotificationHistory" }, "description": "Scheduled and sent notification history." }
+  }
+}
