@@ -459,3 +459,33 @@ test('Cron auth guard, URL sanitizer, and FCM Admin dispatcher safety checks', a
   assert.equal(store.get('notificationHistory/quiet-test')?.status, 'scheduled');
 });
 
+test('localDateTimeToUtcIso converts user local reminder time to exact UTC ISO', async () => {
+  const { localDateTimeToUtcIso, sanitizeUrl } = await import('../src/services/firestoreHelpers.ts');
+
+  assert.equal(localDateTimeToUtcIso('2026-12-20', '09:00', 'Asia/Karachi'), '2026-12-20T04:00:00.000Z');
+  assert.equal(localDateTimeToUtcIso('2026-12-20', '09:00', 'UTC'), '2026-12-20T09:00:00.000Z');
+  assert.equal(localDateTimeToUtcIso('2026-12-20', '00:30', 'Asia/Karachi'), '2026-12-19T19:30:00.000Z');
+  assert.equal(sanitizeUrl('javascript:alert(1)'), undefined);
+  assert.equal(sanitizeUrl('https://example.com/photo.png'), 'https://example.com/photo.png');
+});
+
+test('Owner custom-token bootstrap endpoint enforces server-side OWNER_ACCESS_KEY', async () => {
+  const prevKey = process.env.OWNER_ACCESS_KEY;
+  const { req, close } = await startTestServer();
+  try {
+    delete process.env.OWNER_ACCESS_KEY;
+    const unset = await req('/auth/owner-token', { method: 'POST' });
+    assert.equal(unset.status, 503);
+
+    process.env.OWNER_ACCESS_KEY = 'test-owner-unlock-secret-xyz';
+    const missing = await req('/auth/owner-token', { method: 'POST' });
+    assert.equal(missing.status, 401);
+
+    const wrong = await req('/auth/owner-token', { method: 'POST', token: 'wrong-key' });
+    assert.equal(wrong.status, 401);
+  } finally {
+    if (prevKey === undefined) delete process.env.OWNER_ACCESS_KEY;
+    else process.env.OWNER_ACCESS_KEY = prevKey;
+    await close();
+  }
+});

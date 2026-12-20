@@ -50,9 +50,22 @@ export function RemindersView({ uid, timezone, timeFormat, onDataChanged }: Remi
     e.preventDefault();
     setError('');
     try {
-      await createReminder({
-        title, description, date, time, category, priority, repeat, soundEnabled, vibrationEnabled, snoozeMinutes, active: true,
-      });
+      await createReminder(
+        {
+          title: title.trim(),
+          description,
+          date,
+          time,
+          category,
+          priority,
+          repeat,
+          soundEnabled,
+          vibrationEnabled,
+          snoozeMinutes: Math.max(1, Math.min(120, Math.round(Number(snoozeMinutes) || 10))),
+          active: true,
+        },
+        timezone
+      );
       setTitle('');
       setDescription('');
       await load();

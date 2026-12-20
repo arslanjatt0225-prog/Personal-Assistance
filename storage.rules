@@ -8,6 +8,7 @@ service firebase.storage {
 
     function isVerifiedOwner(userId) {
       return request.auth != null
+        && request.auth.uid == 'VEdi1CyB4cW96nwPgo2Z7h3VXM63'
         && request.auth.token.email_verified == true
         && request.auth.uid == userId;
     }

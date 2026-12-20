@@ -193,7 +193,10 @@ export function NotificationsView({ uid, onDataChanged }: { uid: string; onDataC
                 min={1}
                 max={120}
                 value={prefs.defaultSnoozeMinutes}
-                onChange={(e) => updatePrefs({ defaultSnoozeMinutes: Number(e.target.value) })}
+                onChange={(e) => {
+                  const clamped = Math.max(1, Math.min(120, Math.round(Number(e.target.value) || 10)));
+                  updatePrefs({ defaultSnoozeMinutes: clamped });
+                }}
                 className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs tabular-nums"
               />
             </div>

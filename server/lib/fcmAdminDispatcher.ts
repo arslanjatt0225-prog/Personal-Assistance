@@ -7,6 +7,7 @@ import {
   initializeApp,
   type App,
 } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { getMessaging, type Messaging } from 'firebase-admin/messaging';
 import { defaultNotificationPreferences, isWithinQuietHours } from './notifications.ts';
@@ -144,6 +145,35 @@ export function initializeFirebaseAdmin(): AdminDispatcherStatus {
 export function getAdminDispatcherStatus(): AdminDispatcherStatus {
   const status = initializeFirebaseAdmin();
   return status;
+}
+
+const DEFAULT_OWNER_UID = 'VEdi1CyB4cW96nwPgo2Z7h3VXM63';
+
+/**
+ * Mints a Firebase Custom Token strictly for the configured single-user owner UID.
+ * Must only be called behind a verified OWNER_ACCESS_KEY server-side secret check.
+ */
+export async function mintOwnerCustomToken(): Promise<{ ok: true; customToken: string; uid: string } | { ok: false; status: 500 | 503; error: string }> {
+  const status = initializeFirebaseAdmin();
+  if (!status.configured || !cachedApp) {
+    return {
+      ok: false,
+      status: 503,
+      error: status.reason || 'Firebase Admin SDK is not configured on this server.',
+    };
+  }
+
+  const uid = (process.env.OWNER_FIREBASE_UID || DEFAULT_OWNER_UID).trim();
+  try {
+    const customToken = await getAuth(cachedApp).createCustomToken(uid);
+    return { ok: true, customToken, uid };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 500,
+      error: err instanceof Error ? err.message : 'Failed to create owner custom token.',
+    };
+  }
 }
 
 /**

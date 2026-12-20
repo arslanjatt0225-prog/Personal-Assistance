@@ -6,6 +6,7 @@ import { defaultNotificationPreferences } from '../lib/notifications.ts';
 import {
   dispatchDueFirestoreNotifications,
   getAdminDispatcherStatus,
+  mintOwnerCustomToken,
   verifyCronBearerToken,
 } from '../lib/fcmAdminDispatcher.ts';
 import {
@@ -163,6 +164,43 @@ export function createApiRouter(db: IDataAdapter, scheduler: NotificationSchedul
       res.json({
         success: true,
         data: result,
+      });
+    })
+  );
+
+  // Silent single-user owner custom-token bootstrap (protected by constant-time OWNER_ACCESS_KEY)
+  router.post(
+    '/auth/owner-token',
+    authLimiter,
+    asyncHandler(async (req, res) => {
+      const authCheck = verifyCronBearerToken(req.headers.authorization, process.env.OWNER_ACCESS_KEY);
+      if (!authCheck.ok) {
+        res.status(authCheck.status).json({
+          success: false,
+          error:
+            authCheck.status === 503
+              ? 'OWNER_ACCESS_KEY is not configured on the server.'
+              : authCheck.error,
+          code: authCheck.status === 503 ? 'OWNER_ACCESS_KEY_NOT_CONFIGURED' : 'UNAUTHORIZED',
+        });
+        return;
+      }
+
+      const minted = await mintOwnerCustomToken();
+      if (!minted.ok) {
+        res.status(minted.status).json({
+          success: false,
+          error: minted.error,
+        });
+        return;
+      }
+
+      res.json({
+        success: true,
+        data: {
+          customToken: minted.customToken,
+          uid: minted.uid,
+        },
       });
     })
   );

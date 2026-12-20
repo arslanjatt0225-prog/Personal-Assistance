@@ -7,8 +7,6 @@ import {
   CalendarDays,
   Crown,
   Home,
-  LogOut,
-  MailWarning,
   Menu,
   Moon,
   MoonStar,
@@ -17,6 +15,7 @@ import {
   Search,
   Settings,
   Share2,
+  ShieldCheck,
   Sun,
   Target,
   Trophy,
@@ -24,15 +23,16 @@ import {
   X,
 } from 'lucide-react';
 import { localTodayIso } from './lib/api.ts';
-import { auth, firebaseProjectId, testFirestoreConnection } from './lib/firebase.ts';
+import { auth, firebaseProjectId } from './lib/firebase.ts';
 import { formatReadableFirebaseError } from './lib/firebaseErrors.ts';
 import type { DashboardData, NavModule, PublicUser, ThemeMode, UserSettings } from './lib/types.ts';
 import {
+  OWNER_EMAIL,
   buildFallbackUserDocuments,
+  buildOwnerShell,
   ensureUserDocuments,
-  logoutFirebase,
-  refreshEmailVerification,
-  resendVerificationEmail,
+  exchangeOwnerUnlockHash,
+  isAuthorizedOwner,
   subscribeToAuth,
 } from './services/authService.ts';
 import { globalSearch, loadDashboardData } from './services/dashboardService.ts';
@@ -41,7 +41,6 @@ import { logHabitEntry } from './services/habitService.ts';
 import { subscribeForegroundMessages } from './services/notificationService.ts';
 import { getUserSettingsWithCategories, updateUserSettingsDoc } from './services/settingsService.ts';
 import { subscribeTasks, updateTask } from './services/taskService.ts';
-import { AuthScreen } from './components/AuthScreen.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { DashboardView } from './modules/DashboardView.tsx';
 import { DailyPlannerView } from './modules/DailyPlannerView.tsx';
@@ -100,15 +99,65 @@ function formattedDateBanner(timezone: string): string {
   }
 }
 
+function createEmptyDashboard(timezone: string, currency: string): DashboardData {
+  return {
+    today: localTodayIso(timezone),
+    timezone,
+    currency,
+    kpis: {
+      todayTasksCompleted: 0,
+      todayTasksTotal: 0,
+      dailyTargetProgress: 0,
+      dailyProgress: 0,
+      prayersCompleted: 0,
+      prayersTotal: 0,
+      challenge7: null,
+      challenge21: null,
+      monthlyProductivity: 0,
+    },
+    todaySchedule: [],
+    mainTarget: null,
+    islamicHabits: [],
+    moneySummary: {
+      totalReceivable: 0,
+      totalReceived: 0,
+      outstandingReceivables: 0,
+      totalPayable: 0,
+      totalPaid: 0,
+      outstandingPayables: 0,
+      overdueAmounts: 0,
+      overdueReceivables: 0,
+      overduePayables: 0,
+    },
+    recentMoneyTransactions: [],
+    financeSummary: {
+      totalIncome: 0,
+      totalExpenses: 0,
+      netBalance: 0,
+    },
+    savings: {
+      primaryGoal: null,
+      totalSaved: 0,
+      totalTarget: 0,
+      goalCount: 0,
+    },
+    productivitySeries: [],
+    notifications: [],
+    unreadNotificationCount: 0,
+  };
+}
+
 export default function App() {
-  const [authReady, setAuthReady] = useState(false);
-  const [emailVerified, setEmailVerified] = useState(true);
-  const [verifyMsg, setVerifyMsg] = useState('');
-  const [verifyBusy, setVerifyBusy] = useState(false);
-  const [user, setUser] = useState<PublicUser | null>(null);
-  const [settings, setSettings] = useState<UserSettings | null>(null);
+  const initialShell = useMemo(() => buildOwnerShell(), []);
+  const [ownerActive, setOwnerActive] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [retryBusy, setRetryBusy] = useState(false);
+  const [user, setUser] = useState<PublicUser>(initialShell.profile);
+  const [settings, setSettings] = useState<UserSettings>(initialShell.settings);
   const [activeModule, setActiveModule] = useState<NavModule>('dashboard');
-  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [dashboard, setDashboard] = useState<DashboardData>(() =>
+    createEmptyDashboard(initialShell.settings.timezone, initialShell.settings.currency)
+  );
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [firestoreBlocked, setFirestoreBlocked] = useState(false);
   const [appError, setAppError] = useState('');
@@ -128,43 +177,60 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<Awaited<ReturnType<typeof globalSearch>> | null>(null);
 
-  // Verify Firestore connectivity on boot & subscribe to Firebase Auth state
+  // Silent owner session bootstrap & persisted Firebase Auth listener (Dashboard always renders immediately)
   useEffect(() => {
-    testFirestoreConnection().catch(() => undefined);
+    let active = true;
+
+    exchangeOwnerUnlockHash()
+      .then((res) => {
+        if (!active) return;
+        if (res.attempted && !res.ok && res.error) {
+          setAppError(`Owner session link could not be verified: ${res.error}`);
+        }
+      })
+      .catch(() => undefined);
 
     const unsubscribe = subscribeToAuth(async (fbUser) => {
-      if (!fbUser) {
-        setUser(null);
-        setSettings(null);
-        setDashboard(null);
-        setEmailVerified(true);
+      if (!active) return;
+
+      if (!isAuthorizedOwner(fbUser)) {
+        // Stay directly on Dashboard with zero unauthorized Firestore reads
+        const shell = buildOwnerShell();
+        setOwnerActive(false);
         setFirestoreBlocked(false);
-        setAppError('');
-        setAuthReady(true);
+        setUser(shell.profile);
+        setSettings(shell.settings);
+        setDashboard(createEmptyDashboard(shell.settings.timezone, shell.settings.currency));
+        setAuthChecked(true);
         return;
       }
 
-      setEmailVerified(fbUser.emailVerified);
       try {
         const ensured = await ensureUserDocuments(fbUser);
+        if (!active) return;
         setUser(ensured.profile);
         setSettings(ensured.settings);
         setThemeMode(ensured.settings.theme || 'light');
+        setOwnerActive(true);
         setFirestoreBlocked(false);
         setAppError('');
       } catch (err) {
-        // Keep the authenticated user in-session so they can verify email or retry after deploying firestore.rules
+        if (!active) return;
         const fallback = buildFallbackUserDocuments(fbUser);
         setUser(fallback.profile);
         setSettings(fallback.settings);
+        setOwnerActive(true);
         setFirestoreBlocked(true);
         setAppError(formatReadableFirebaseError(err));
       } finally {
-        setAuthReady(true);
+        if (active) setAuthChecked(true);
       }
     });
 
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
   // Foreground FCM push listener
@@ -213,7 +279,7 @@ export default function App() {
   }, []);
 
   const loadDashboardAndMeta = useCallback(async () => {
-    if (!user || !emailVerified || firestoreBlocked) return;
+    if (!ownerActive || firestoreBlocked || !auth.currentUser?.emailVerified) return;
     setDashboardLoading(true);
     try {
       const settRes = await getUserSettingsWithCategories(user.id);
@@ -229,21 +295,21 @@ export default function App() {
     } finally {
       setDashboardLoading(false);
     }
-  }, [user?.id, emailVerified, firestoreBlocked]);
+  }, [ownerActive, user.id, firestoreBlocked]);
 
-  // Initial load + live Firestore real-time task subscription (only after email is verified & Firestore reachable)
+  // Initial load + live Firestore real-time task subscription (only when verified owner session & Firestore reachable)
   useEffect(() => {
-    if (!user || !emailVerified || firestoreBlocked) return;
+    if (!ownerActive || firestoreBlocked || !auth.currentUser?.emailVerified) return;
     loadDashboardAndMeta();
     const unsubTasks = subscribeTasks(user.id, () => {
       loadDashboardAndMeta();
     });
     return () => unsubTasks();
-  }, [user?.id, emailVerified, firestoreBlocked, loadDashboardAndMeta]);
+  }, [ownerActive, user.id, firestoreBlocked, loadDashboardAndMeta]);
 
   // Search query debounced effect
   useEffect(() => {
-    if (!searchOpen || !user || !searchQuery.trim()) {
+    if (!searchOpen || !ownerActive || firestoreBlocked || !searchQuery.trim()) {
       setSearchResults(null);
       return;
     }
@@ -253,12 +319,12 @@ export default function App() {
         .catch(() => undefined);
     }, 220);
     return () => clearTimeout(timer);
-  }, [searchQuery, searchOpen, user]);
+  }, [searchQuery, searchOpen, ownerActive, firestoreBlocked, user.id]);
 
   const handleToggleTheme = async () => {
     const next: ThemeMode = isDark ? 'light' : 'dark';
     setThemeMode(next);
-    if (user && !firestoreBlocked) {
+    if (ownerActive && !firestoreBlocked) {
       try {
         const updated = await updateUserSettingsDoc({ theme: next });
         setSettings(updated);
@@ -268,242 +334,47 @@ export default function App() {
     }
   };
 
-  const handleLogout = async () => {
-    try {
-      await logoutFirebase();
-    } catch {
-      // Clear local state regardless
-    }
-    setUser(null);
-    setSettings(null);
-    setDashboard(null);
-    setEmailVerified(true);
-    setFirestoreBlocked(false);
-    setAppError('');
-    setActiveModule('dashboard');
-  };
-
-  const handleResendVerification = async () => {
-    setVerifyMsg('');
-    setVerifyBusy(true);
-    try {
-      await resendVerificationEmail();
-      setVerifyMsg('Verification email sent. Check your inbox and spam folder.');
-    } catch (err) {
-      setVerifyMsg(formatReadableFirebaseError(err));
-    } finally {
-      setVerifyBusy(false);
-    }
-  };
-
-  const handleRefreshVerification = async () => {
-    setVerifyMsg('');
-    setVerifyBusy(true);
-    try {
-      const verified = await refreshEmailVerification();
-      if (!verified) {
-        setVerifyMsg('Email is not verified yet. Open the link in your inbox, then click Refresh again.');
-        return;
-      }
-      if (auth.currentUser) {
-        const ensured = await ensureUserDocuments(auth.currentUser);
-        setUser(ensured.profile);
-        setSettings(ensured.settings);
-        setThemeMode(ensured.settings.theme || 'light');
-        setFirestoreBlocked(false);
-      }
-      setEmailVerified(true);
-      setAppError('');
-    } catch (err) {
-      setAppError(formatReadableFirebaseError(err));
-      setVerifyMsg('Email verified, but Firestore still blocked access. Deploy firestore.rules to personal-assistance-f3959 and retry.');
-      setFirestoreBlocked(true);
-      setEmailVerified(true);
-    } finally {
-      setVerifyBusy(false);
-    }
-  };
-
   const handleRetryFirestore = async () => {
-    if (!auth.currentUser) return;
-    setVerifyBusy(true);
+    if (!isAuthorizedOwner(auth.currentUser)) return;
+    setRetryBusy(true);
     setAppError('');
     try {
+      await auth.currentUser.reload();
+      await auth.currentUser.getIdToken(true);
       const ensured = await ensureUserDocuments(auth.currentUser);
       setUser(ensured.profile);
       setSettings(ensured.settings);
       setThemeMode(ensured.settings.theme || 'light');
+      setOwnerActive(true);
       setFirestoreBlocked(false);
     } catch (err) {
       setFirestoreBlocked(true);
       setAppError(formatReadableFirebaseError(err));
     } finally {
-      setVerifyBusy(false);
+      setRetryBusy(false);
     }
   };
 
   const handleQuickToggleHabit = async (habitId: string, completed: boolean) => {
-    if (!user) return;
-    const tz = settings?.timezone || 'Asia/Karachi';
+    if (!ownerActive || firestoreBlocked) {
+      setAppError('Cloud sync is not active on this browser yet. Open your owner unlock link to save changes.');
+      return;
+    }
+    const tz = settings.timezone || 'Asia/Karachi';
     await logHabitEntry(habitId, localTodayIso(tz), completed);
     await loadDashboardAndMeta();
   };
 
   const handleQuickToggleTask = async (taskId: string, completed: boolean) => {
+    if (!ownerActive || firestoreBlocked) {
+      setAppError('Cloud sync is not active on this browser yet. Open your owner unlock link to save changes.');
+      return;
+    }
     await updateTask(taskId, { status: completed ? 'completed' : 'pending' });
     await loadDashboardAndMeta();
   };
 
-  if (!authReady) {
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#eef2fc] dark:bg-[#0b0f1f] text-slate-800 dark:text-slate-100 gap-4">
-        <img src="/icon.svg" alt="Mera Reminder" className="w-14 h-14 rounded-2xl shadow-lg animate-pulse" />
-        <div className="text-sm font-semibold text-slate-600 dark:text-slate-300">Connecting to Mera Reminder ({firebaseProjectId})…</div>
-      </div>
-    );
-  }
 
-  if (!user || !settings) {
-    return (
-      <>
-        <AuthScreen
-          isDark={isDark}
-          onToggleTheme={handleToggleTheme}
-          onAuthenticated={(u, s) => {
-            setEmailVerified(Boolean(auth.currentUser?.emailVerified));
-            setUser(u);
-            setSettings(s);
-            setThemeMode(s.theme || 'light');
-          }}
-        />
-        <OfflineIndicator />
-      </>
-    );
-  }
-
-  if (!emailVerified) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#eef2fc] dark:bg-[#0b0f1f] text-slate-900 dark:text-slate-100 p-4">
-        <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-6 sm:p-8 space-y-5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <img src="/icon.svg" alt="Mera Reminder" className="w-10 h-10 rounded-xl shadow-md" />
-              <div>
-                <div className="text-lg font-extrabold tracking-tight leading-none">Mera Reminder</div>
-                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Email Verification Required</div>
-              </div>
-            </div>
-            <button
-              onClick={handleToggleTheme}
-              className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
-              aria-label="Toggle theme"
-            >
-              {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-600" />}
-            </button>
-          </div>
-
-          <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 p-4 flex items-start gap-3">
-            <MailWarning className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            <div className="text-xs sm:text-sm text-amber-900 dark:text-amber-200 leading-relaxed">
-              For your security, sensitive tasks, habits, and financial records are locked until you verify{' '}
-              <span className="font-semibold break-all">{user.email}</span>. Open the verification link sent to your inbox, then tap refresh below.
-            </div>
-          </div>
-
-          {verifyMsg && (
-            <div className="rounded-xl bg-slate-100 dark:bg-slate-800 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200">
-              {verifyMsg}
-            </div>
-          )}
-
-          {appError && (
-            <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-200">
-              {appError}
-            </div>
-          )}
-
-          <div className="space-y-2.5">
-            <button
-              onClick={handleRefreshVerification}
-              disabled={verifyBusy}
-              className="w-full py-3 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-60 text-white text-sm font-bold transition cursor-pointer"
-            >
-              {verifyBusy ? 'Checking…' : "I've Verified — Refresh"}
-            </button>
-            <button
-              onClick={handleResendVerification}
-              disabled={verifyBusy}
-              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white text-xs font-bold transition cursor-pointer"
-            >
-              Resend Verification Email
-            </button>
-            <button
-              onClick={handleLogout}
-              className="w-full py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" /> Sign Out
-            </button>
-          </div>
-        </div>
-        <OfflineIndicator />
-      </div>
-    );
-  }
-
-  if (firestoreBlocked) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#eef2fc] dark:bg-[#0b0f1f] text-slate-900 dark:text-slate-100 p-4">
-        <div className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-6 sm:p-8 space-y-5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <img src="/icon.svg" alt="Mera Reminder" className="w-10 h-10 rounded-xl shadow-md" />
-              <div>
-                <div className="text-lg font-extrabold tracking-tight leading-none">Mera Reminder</div>
-                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Firestore Rules Required</div>
-              </div>
-            </div>
-            <button
-              onClick={handleToggleTheme}
-              className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
-              aria-label="Toggle theme"
-            >
-              {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-600" />}
-            </button>
-          </div>
-
-          <div className="rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-4 text-xs sm:text-sm text-rose-900 dark:text-rose-200 leading-relaxed">
-            You are signed in as <span className="font-semibold break-all">{user.email}</span>, but Cloud Firestore in{' '}
-            <span className="font-semibold">{firebaseProjectId}</span> rejected access.
-            {appError && <div className="mt-2 text-xs opacity-90">{appError}</div>}
-          </div>
-
-          <div className="rounded-2xl bg-slate-100 dark:bg-slate-800/80 p-4 text-xs text-slate-700 dark:text-slate-200 space-y-2">
-            <div className="font-semibold">Deploy the project rules from your terminal or paste them in Firebase Console:</div>
-            <code className="block rounded-lg bg-slate-900 text-emerald-300 px-3 py-2 text-[11px] overflow-x-auto whitespace-nowrap">
-              firebase deploy --only firestore:rules,firestore:indexes,storage
-            </code>
-          </div>
-
-          <div className="space-y-2.5">
-            <button
-              onClick={handleRetryFirestore}
-              disabled={verifyBusy}
-              className="w-full py-3 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-60 text-white text-sm font-bold transition cursor-pointer"
-            >
-              {verifyBusy ? 'Retrying…' : 'Retry Connection'}
-            </button>
-            <button
-              onClick={handleLogout}
-              className="w-full py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" /> Sign Out
-            </button>
-          </div>
-        </div>
-        <OfflineIndicator />
-      </div>
-    );
-  }
 
   const activeNavObj = NAV_ITEMS.find((n) => n.id === activeModule) || NAV_ITEMS[0];
   const tz = settings.timezone || 'Asia/Karachi';
@@ -568,14 +439,6 @@ export default function App() {
               <div className="text-xs font-bold truncate">{user.name}</div>
               <div className="text-[11px] text-indigo-200/70 truncate">{user.email}</div>
             </div>
-            <button
-              onClick={handleLogout}
-              className="p-2 rounded-lg text-indigo-200 hover:bg-white/10 hover:text-white transition cursor-pointer"
-              title="Logout"
-              aria-label="Logout"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
           </div>
         </div>
       </aside>
@@ -637,19 +500,36 @@ export default function App() {
 
         {/* Scrollable Workspace */}
         <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto space-y-4">
-          {!emailVerified && (
+          {authChecked && !ownerActive && (
+            <div className="rounded-2xl bg-indigo-50 dark:bg-indigo-950/35 border border-indigo-200 dark:border-indigo-800/60 px-4 py-2.5 flex items-center gap-2.5 text-xs text-indigo-900 dark:text-indigo-200">
+              <ShieldCheck className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+              <span>
+                Private single-user workspace locked to <strong className="break-all">{OWNER_EMAIL}</strong>. Cloud data stays protected in Firebase ({firebaseProjectId}) until this device is linked via your private owner session.
+              </span>
+            </div>
+          )}
+
+          {ownerActive && firestoreBlocked && (
             <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
-              <div className="flex items-center gap-2">
-                <MailWarning className="w-4 h-4 shrink-0" />
-                <span>
-                  Please verify your email address ({user.email}). {verifyMsg || 'Check your inbox for the verification link.'}
-                </span>
-              </div>
+              <span>
+                Firestore rules denied reading <code className="font-mono">users/{user.id}</code> on{' '}
+                <strong>{firebaseProjectId}</strong>. Publish <code>/firestore.rules</code> in{' '}
+                <a
+                  href={`https://console.firebase.google.com/project/${firebaseProjectId}/firestore/rules`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-semibold"
+                >
+                  Firebase Console
+                </a>{' '}
+                and retry.
+              </span>
               <button
-                onClick={handleResendVerification}
-                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-semibold cursor-pointer"
+                onClick={handleRetryFirestore}
+                disabled={retryBusy}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-semibold cursor-pointer"
               >
-                Resend Verification
+                {retryBusy ? 'Retrying…' : 'Retry Connection'}
               </button>
             </div>
           )}
@@ -708,7 +588,6 @@ export default function App() {
                 setSettings(s);
                 setThemeMode(s.theme);
               }}
-              onAccountDeleted={handleLogout}
             />
           )}
         </main>
@@ -795,11 +674,8 @@ export default function App() {
                 );
               })}
             </div>
-            <div className="p-4 border-t border-white/10 space-y-3">
+            <div className="p-4 border-t border-white/10">
               <PWAInstallButton compact />
-              <button onClick={handleLogout} className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-white/10 text-sm font-semibold">
-                <LogOut className="w-4 h-4" /> Logout
-              </button>
             </div>
           </div>
         </div>

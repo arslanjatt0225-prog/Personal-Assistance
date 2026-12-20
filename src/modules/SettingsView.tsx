@@ -1,9 +1,9 @@
 import React, { useRef, useState } from 'react';
-import { Download, Lock, Settings, Trash2, Upload, User } from 'lucide-react';
-import { firebaseProjectId } from '../lib/firebase.ts';
+import { Download, Settings, Upload, User } from 'lucide-react';
+import { auth, firebaseProjectId } from '../lib/firebase.ts';
 import { formatReadableFirebaseError } from '../lib/firebaseErrors.ts';
 import type { PublicUser, ThemeMode, UserSettings } from '../lib/types.ts';
-import { changeUserPassword, deleteCurrentUserAccount, updateUserProfileDoc } from '../services/authService.ts';
+import { updateUserProfileDoc } from '../services/authService.ts';
 import { exportAllUserFirestoreData, updateUserSettingsDoc, uploadAvatarToStorage } from '../services/settingsService.ts';
 import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
 
@@ -12,7 +12,6 @@ interface SettingsViewProps {
   settings: UserSettings;
   onUserUpdated: (user: PublicUser) => void;
   onSettingsUpdated: (settings: UserSettings) => void;
-  onAccountDeleted: () => void;
 }
 
 const TIMEZONES = [
@@ -31,7 +30,6 @@ export function SettingsView({
   settings,
   onUserUpdated,
   onSettingsUpdated,
-  onAccountDeleted,
 }: SettingsViewProps) {
   const [name, setName] = useState(user.name);
   const [phone, setPhone] = useState(user.phone || '');
@@ -45,10 +43,6 @@ export function SettingsView({
   const [dateFormat, setDateFormat] = useState(settings.dateFormat);
   const [timeFormat, setTimeFormat] = useState(settings.timeFormat);
   const [currency, setCurrency] = useState(settings.currency);
-
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmDelete, setConfirmDelete] = useState('');
 
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -66,7 +60,12 @@ export function SettingsView({
       onUserUpdated(updated);
       setMessage('Profile photo uploaded to Firebase Storage and saved.');
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw.includes('storage/') || raw.includes('404')) {
+        setError('Firebase Storage upload failed. Make sure Storage is enabled and storage.rules are deployed on personal-assistance-f3959.');
+      } else {
+        setError(formatReadableFirebaseError(err));
+      }
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -99,23 +98,13 @@ export function SettingsView({
     }
   };
 
-  const changePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setMessage('');
-    try {
-      await changeUserPassword(currentPassword, newPassword);
-      setCurrentPassword('');
-      setNewPassword('');
-      setMessage('Firebase password updated successfully.');
-    } catch (err) {
-      setError(formatReadableFirebaseError(err));
-    }
-  };
-
   const exportData = async () => {
     setError('');
     setMessage('');
+    if (!auth.currentUser) {
+      setError('Owner cloud session is not active on this browser yet.');
+      return;
+    }
     try {
       const payload = await exportAllUserFirestoreData(user.id);
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -131,36 +120,22 @@ export function SettingsView({
     }
   };
 
-  const deleteAccount = async () => {
-    if (confirmDelete !== 'DELETE') {
-      setError('Type DELETE in the confirmation box to permanently delete your account.');
-      return;
-    }
-    setError('');
-    try {
-      await deleteCurrentUserAccount();
-      onAccountDeleted();
-    } catch (err) {
-      setError(formatReadableFirebaseError(err));
-    }
-  };
-
   return (
     <div className="space-y-5">
       <div className="rounded-2xl bg-gradient-to-r from-slate-800 to-indigo-900 text-white p-6 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold flex items-center gap-2">
-            <Settings className="w-5 h-5" /> Settings & Account Management
+            <Settings className="w-5 h-5" /> Settings & Preferences
           </h2>
-          <p className="text-sm text-indigo-100 mt-1">Manage your profile, Storage avatar, theme, timezone, security, data export, and PWA install.</p>
+          <p className="text-sm text-indigo-100 mt-1">Manage your profile, Storage avatar, theme, timezone, data export, and PWA install.</p>
         </div>
         <div className="w-full sm:w-auto">
           <PWAInstallButton compact />
         </div>
       </div>
 
-      <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/60 px-4 py-3 text-xs text-emerald-900 dark:text-emerald-200">
-        <strong>Backend Connected:</strong> Firebase Cloud Firestore, Authentication, Storage, Analytics & FCM hooks on project <code className="font-mono font-semibold">{firebaseProjectId}</code>.
+      <div className="rounded-2xl bg-indigo-50 dark:bg-indigo-950/35 border border-indigo-200 dark:border-indigo-800/60 px-4 py-3 text-xs text-indigo-900 dark:text-indigo-200">
+        <strong>Firebase Project:</strong> <code className="font-mono font-semibold">{firebaseProjectId}</code> (single-user owner-locked Cloud Firestore &amp; Storage). Profile photo uploads require Firebase Storage enabled and <code>storage.rules</code> deployed.
       </div>
 
       {error && <div className="rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 px-4 py-2.5 text-sm text-rose-700 dark:text-rose-200">{error}</div>}
@@ -231,7 +206,7 @@ export function SettingsView({
             <div>
               <label className="block text-xs font-semibold mb-1">Timezone</label>
               <select value={timezone} onChange={(e) => setTimezone(e.target.value)} className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
-                {TIMEZONES.map((tz) => <option key={tz} value={tz}>{tz}</option>)}
+                {[...new Set([timezone, ...TIMEZONES].filter(Boolean))].map((tz) => <option key={tz} value={tz}>{tz}</option>)}
               </select>
             </div>
             <div>
@@ -257,29 +232,14 @@ export function SettingsView({
           <button type="submit" className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 cursor-pointer">Save Settings</button>
         </form>
 
-        <form onSubmit={changePassword} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3.5 shadow-sm">
-          <h3 className="text-base font-bold flex items-center gap-2"><Lock className="w-4 h-4 text-violet-600" /> Change Password</h3>
-          <input type="password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="Current password" className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
-          <input type="password" required minLength={6} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="New password (min 6 characters)" className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
-          <button type="submit" className="px-4 py-2 rounded-xl bg-violet-600 text-white text-sm font-semibold hover:bg-violet-700 cursor-pointer">Update Password</button>
-        </form>
-
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-sm">
+        <div className="lg:col-span-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
           <div>
-            <h3 className="text-base font-bold">Data Export & Privacy</h3>
-            <p className="text-xs text-slate-500 mt-1">Download all of your isolated Cloud Firestore records as a portable JSON archive.</p>
-            <button onClick={exportData} className="mt-3 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer">
-              <Download className="w-4 h-4" /> Export My Data (JSON)
-            </button>
+            <h3 className="text-base font-bold">Data Export &amp; Privacy</h3>
+            <p className="text-xs text-slate-500 mt-1">Download all of your owner-locked Cloud Firestore records as a portable JSON archive.</p>
           </div>
-          <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
-            <h4 className="text-sm font-bold text-rose-600 flex items-center gap-1.5"><Trash2 className="w-4 h-4" /> Delete Account</h4>
-            <p className="text-xs text-slate-500 mt-1">Removes your Firebase Auth account and core profile/settings docs. Export your data first. Type <strong>DELETE</strong> to confirm.</p>
-            <div className="mt-2.5 flex gap-2">
-              <input value={confirmDelete} onChange={(e) => setConfirmDelete(e.target.value)} placeholder="Type DELETE" className="flex-1 px-3 py-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-slate-50 dark:bg-slate-800 text-xs" />
-              <button onClick={deleteAccount} className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer">Delete Forever</button>
-            </div>
-          </div>
+          <button onClick={exportData} className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer shrink-0">
+            <Download className="w-4 h-4" /> Export My Data (JSON)
+          </button>
         </div>
       </div>
     </div>

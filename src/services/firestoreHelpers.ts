@@ -74,6 +74,34 @@ export function todayInTimezone(timezone = 'Asia/Karachi'): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+export function localDateTimeToUtcIso(dateStr: string, timeStr: string, timezone = 'Asia/Karachi'): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const [hh, mm] = timeStr.split(':').map(Number);
+  if (![y, m, d, hh, mm].every((n) => Number.isFinite(n))) {
+    return new Date().toISOString();
+  }
+  const naiveUtcMs = Date.UTC(y, m - 1, d, hh, mm, 0);
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      timeZone: timezone,
+    }).formatToParts(new Date(naiveUtcMs));
+    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value || 0);
+    const tzHour = get('hour') === 24 ? 0 : get('hour');
+    const asUtcMs = Date.UTC(get('year'), get('month') - 1, get('day'), tzHour, get('minute'), get('second'));
+    const offsetMs = asUtcMs - naiveUtcMs;
+    return new Date(naiveUtcMs - offsetMs).toISOString();
+  } catch {
+    return new Date(naiveUtcMs).toISOString();
+  }
+}
+
 export function sanitizeUrl(url?: string): string | undefined {
   if (!url || !url.trim()) return undefined;
   try {

@@ -26,6 +26,14 @@
       ]
     },
     {
+      "collectionGroup": "habitEntries",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "order": "ASCENDING" },
+        { "fieldPath": "habitId", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "challengeEntries",
       "queryScope": "COLLECTION",
       "fields": [

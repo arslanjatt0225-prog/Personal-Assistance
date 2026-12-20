@@ -1,14 +1,6 @@
 import {
-  EmailAuthProvider,
-  createUserWithEmailAndPassword,
-  deleteUser,
   onAuthStateChanged,
-  reauthenticateWithCredential,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signOut,
-  updatePassword,
+  signInWithCustomToken,
   updateProfile,
   type User as FirebaseUser,
 } from 'firebase/auth';
@@ -19,16 +11,22 @@ import {
   setDoc,
   updateDoc,
   writeBatch,
-  deleteDoc,
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase.ts';
 import { OperationType, handleFirestoreError } from '../lib/firebaseErrors.ts';
 import type { NotificationCategory, PublicUser, UserSettings } from '../lib/types.ts';
-import { DEFAULT_ISLAMIC_HABITS, sanitizeId, tsToIso } from './firestoreHelpers.ts';
-import { trackEvent } from './analyticsService.ts';
+import { DEFAULT_ISLAMIC_HABITS, sanitizeId, sanitizeUrl, tsToIso } from './firestoreHelpers.ts';
+
+export const OWNER_UID = 'VEdi1CyB4cW96nwPgo2Z7h3VXM63';
+export const OWNER_EMAIL = 'arslanjatt0225@gmail.com';
+export const OWNER_DEFAULT_NAME = 'Arslan Jutt';
 
 export function subscribeToAuth(callback: (user: FirebaseUser | null) => void) {
   return onAuthStateChanged(auth, callback);
+}
+
+export function isAuthorizedOwner(fbUser: FirebaseUser | null | undefined): fbUser is FirebaseUser {
+  return Boolean(fbUser && fbUser.uid === OWNER_UID);
 }
 
 function defaultNotifCategories(): Record<NotificationCategory, boolean> {
@@ -46,7 +44,30 @@ function defaultNotifCategories(): Record<NotificationCategory, boolean> {
   };
 }
 
-const inFlightEnsures = new Map<string, Promise<{ profile: PublicUser; settings: UserSettings }>>();
+export function buildOwnerShell(timezone = 'Asia/Karachi'): {
+  profile: PublicUser;
+  settings: UserSettings;
+} {
+  const nowIso = new Date().toISOString();
+  return {
+    profile: {
+      id: OWNER_UID,
+      name: OWNER_DEFAULT_NAME,
+      email: OWNER_EMAIL,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    settings: {
+      userId: OWNER_UID,
+      theme: 'light',
+      timezone,
+      dateFormat: 'MMM D, YYYY',
+      timeFormat: '12h',
+      currency: 'Rs.',
+      updatedAt: nowIso,
+    },
+  };
+}
 
 export function buildFallbackUserDocuments(
   fbUser: FirebaseUser,
@@ -54,12 +75,12 @@ export function buildFallbackUserDocuments(
   timezone = 'Asia/Karachi'
 ): { profile: PublicUser; settings: UserSettings } {
   const nowIso = new Date().toISOString();
-  const name = (fallbackName || fbUser.displayName || fbUser.email?.split('@')[0] || 'User').slice(0, 80);
+  const name = (fallbackName || fbUser.displayName || fbUser.email?.split('@')[0] || OWNER_DEFAULT_NAME).slice(0, 80);
   return {
     profile: {
       id: fbUser.uid,
       name,
-      email: (fbUser.email || '').toLowerCase(),
+      email: (fbUser.email || OWNER_EMAIL).toLowerCase(),
       avatarUrl: fbUser.photoURL || undefined,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -75,6 +96,53 @@ export function buildFallbackUserDocuments(
     },
   };
 }
+
+/**
+ * Silent background session link for a new device using a one-time URL hash fragment (#unlock=<secret>).
+ * Hash fragments are never sent to servers or logged in HTTP Referer headers, and the hash is stripped immediately.
+ * Exchanges the secret with POST /api/auth/owner-token for a real Firebase Custom Token scoped strictly to OWNER_UID.
+ */
+export async function exchangeOwnerUnlockHash(): Promise<{ attempted: boolean; ok: boolean; error?: string }> {
+  if (typeof window === 'undefined') return { attempted: false, ok: false };
+  const rawHash = window.location.hash || '';
+  if (!rawHash.includes('unlock=')) return { attempted: false, ok: false };
+
+  const params = new URLSearchParams(rawHash.replace(/^#/, ''));
+  const accessKey = params.get('unlock')?.trim() || '';
+
+  // Remove the secret from the address bar immediately regardless of outcome
+  try {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  } catch {
+    // Ignore restricted history contexts
+  }
+
+  if (!accessKey) return { attempted: false, ok: false };
+
+  try {
+    const res = await fetch('/api/auth/owner-token', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessKey}`,
+        'Content-Type': 'application/json',
+      },
+    });
+    const json = (await res.json().catch(() => ({}))) as { success?: boolean; data?: { customToken?: string }; error?: string };
+    if (!res.ok || !json.success || !json.data?.customToken) {
+      return { attempted: true, ok: false, error: json.error || 'Owner session bootstrap rejected.' };
+    }
+    await signInWithCustomToken(auth, json.data.customToken);
+    return { attempted: true, ok: true };
+  } catch (err) {
+    return {
+      attempted: true,
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to establish owner session.',
+    };
+  }
+}
+
+const inFlightEnsures = new Map<string, Promise<{ profile: PublicUser; settings: UserSettings }>>();
 
 export async function ensureUserDocuments(
   fbUser: FirebaseUser,
@@ -116,13 +184,13 @@ async function runEnsureUserDocuments(
     let profile: PublicUser;
 
     if (!userSnap.exists()) {
-      const name = (fallbackName || fbUser.displayName || fbUser.email?.split('@')[0] || 'User').slice(0, 80);
+      const name = (fallbackName || fbUser.displayName || fbUser.email?.split('@')[0] || OWNER_DEFAULT_NAME).slice(0, 80);
       currentOp = OperationType.CREATE;
       currentPath = `users/${uid}`;
       await setDoc(userRef, {
         userId: uid,
         name,
-        email: (fbUser.email || '').toLowerCase(),
+        email: (fbUser.email || OWNER_EMAIL).toLowerCase(),
         phone: '',
         bio: '',
         avatarUrl: fbUser.photoURL || '',
@@ -132,7 +200,7 @@ async function runEnsureUserDocuments(
       profile = {
         id: uid,
         name,
-        email: (fbUser.email || '').toLowerCase(),
+        email: (fbUser.email || OWNER_EMAIL).toLowerCase(),
         avatarUrl: fbUser.photoURL || undefined,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -141,8 +209,8 @@ async function runEnsureUserDocuments(
       const d = userSnap.data();
       profile = {
         id: uid,
-        name: String(d.name || fbUser.displayName || 'User'),
-        email: String(d.email || fbUser.email || ''),
+        name: String(d.name || fbUser.displayName || OWNER_DEFAULT_NAME),
+        email: String(d.email || fbUser.email || OWNER_EMAIL),
         phone: d.phone ? String(d.phone) : undefined,
         bio: d.bio ? String(d.bio) : undefined,
         avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
@@ -193,7 +261,6 @@ async function runEnsureUserDocuments(
       };
     }
 
-    // Sensitive collections (notificationSettings, habits, etc.) require verified email in firestore.rules
     if (fbUser.emailVerified) {
       currentOp = OperationType.GET;
       currentPath = `notificationSettings/${uid}`;
@@ -251,59 +318,29 @@ async function runEnsureUserDocuments(
   }
 }
 
-export async function registerWithEmail(input: { name: string; email: string; password: string; timezone?: string }) {
-  const cred = await createUserWithEmailAndPassword(auth, input.email.trim(), input.password);
-  await updateProfile(cred.user, { displayName: input.name.trim() });
-  sendEmailVerification(cred.user).catch(() => undefined);
-  const result = await ensureUserDocuments(cred.user, input.name.trim(), input.timezone || 'Asia/Karachi');
-  trackEvent('sign_up', { method: 'email' });
-  return result;
-}
-
-export async function loginWithEmail(input: { email: string; password: string }) {
-  const cred = await signInWithEmailAndPassword(auth, input.email.trim(), input.password);
-  const result = await ensureUserDocuments(cred.user);
-  trackEvent('login', { method: 'email' });
-  return result;
-}
-
-export async function logoutFirebase() {
-  await signOut(auth);
-  trackEvent('logout');
-}
-
-export async function sendPasswordReset(email: string) {
-  await sendPasswordResetEmail(auth, email.trim());
-}
-
-export async function resendVerificationEmail() {
-  if (!auth.currentUser) throw new Error('Not signed in.');
-  await sendEmailVerification(auth.currentUser);
-}
-
-export async function refreshEmailVerification(): Promise<boolean> {
-  const user = auth.currentUser;
-  if (!user) return false;
-  await user.reload();
-  // Force ID token refresh so request.auth.token.email_verified updates for Firestore & Storage rules
-  await user.getIdToken(true);
-  return Boolean(auth.currentUser?.emailVerified);
-}
-
 export async function updateUserProfileDoc(patch: { name?: string; phone?: string; bio?: string; avatarUrl?: string }): Promise<PublicUser> {
   const user = auth.currentUser;
-  if (!user) throw new Error('Not signed in.');
+  if (!user) throw new Error('Authorized owner session is not active on this device yet.');
   const path = `users/${user.uid}`;
   try {
     const cleanPatch: Record<string, unknown> = {
       userId: user.uid,
-      email: (user.email || '').toLowerCase(),
+      email: (user.email || OWNER_EMAIL).toLowerCase(),
       updatedAt: serverTimestamp(),
     };
     if (patch.name !== undefined) cleanPatch.name = patch.name.trim().slice(0, 80);
     if (patch.phone !== undefined) cleanPatch.phone = patch.phone.trim().slice(0, 30);
     if (patch.bio !== undefined) cleanPatch.bio = patch.bio.trim().slice(0, 300);
-    if (patch.avatarUrl !== undefined) cleanPatch.avatarUrl = patch.avatarUrl.trim().slice(0, 1000);
+    if (patch.avatarUrl !== undefined) {
+      const trimmed = patch.avatarUrl.trim();
+      if (!trimmed) {
+        cleanPatch.avatarUrl = '';
+      } else {
+        const safe = sanitizeUrl(trimmed);
+        if (!safe) throw new Error('Profile picture URL must start with https:// or http://.');
+        cleanPatch.avatarUrl = safe.slice(0, 1000);
+      }
+    }
 
     await updateDoc(doc(db, 'users', user.uid), cleanPatch);
     if (patch.name) {
@@ -313,8 +350,8 @@ export async function updateUserProfileDoc(patch: { name?: string; phone?: strin
     const d = snap.data() || {};
     return {
       id: user.uid,
-      name: String(d.name || user.displayName || ''),
-      email: String(d.email || user.email || ''),
+      name: String(d.name || user.displayName || OWNER_DEFAULT_NAME),
+      email: String(d.email || user.email || OWNER_EMAIL),
       phone: d.phone ? String(d.phone) : undefined,
       bio: d.bio ? String(d.bio) : undefined,
       avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
@@ -324,23 +361,4 @@ export async function updateUserProfileDoc(patch: { name?: string; phone?: strin
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path, user);
   }
-}
-
-export async function changeUserPassword(currentPassword: string, newPassword: string) {
-  const user = auth.currentUser;
-  if (!user || !user.email) throw new Error('Not signed in.');
-  const credential = EmailAuthProvider.credential(user.email, currentPassword);
-  await reauthenticateWithCredential(user, credential);
-  await updatePassword(user, newPassword);
-}
-
-export async function deleteCurrentUserAccount() {
-  const user = auth.currentUser;
-  if (!user) throw new Error('Not signed in.');
-  await deleteDoc(doc(db, 'users', user.uid));
-  await deleteDoc(doc(db, 'userSettings', user.uid));
-  if (user.emailVerified) {
-    await deleteDoc(doc(db, 'notificationSettings', user.uid));
-  }
-  await deleteUser(user);
 }

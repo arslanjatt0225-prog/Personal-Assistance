@@ -167,9 +167,18 @@ export async function registerFCMDeviceToken(uid: string): Promise<{ ok: boolean
     const userAgent = navigator.userAgent || '';
     const deviceName = /Mobile|Android|iPhone/i.test(userAgent) ? 'Mobile Browser' : 'Desktop Browser';
 
-    await setDoc(
-      doc(db, SUBS_COL, subId),
-      {
+    const subRef = doc(db, SUBS_COL, subId);
+    const existingSub = await getDoc(subRef);
+    if (existingSub.exists()) {
+      await updateDoc(subRef, {
+        token,
+        deviceName,
+        platform: navigator.platform || 'web',
+        userAgent: userAgent.slice(0, 200),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(subRef, {
         userId: uid,
         token,
         deviceName,
@@ -177,9 +186,8 @@ export async function registerFCMDeviceToken(uid: string): Promise<{ ok: boolean
         userAgent: userAgent.slice(0, 200),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+      });
+    }
 
     return {
       ok: true,

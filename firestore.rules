@@ -7,14 +7,19 @@ service cloud.firestore {
     }
 
     // ---------- Reusable Security Primitives ----------
+    // Single-user personal app: lock strictly to the authorized owner UID.
     function isSignedIn() {
       return request.auth != null;
     }
 
+    function isOwner() {
+      return isSignedIn() && request.auth.uid == 'VEdi1CyB4cW96nwPgo2Z7h3VXM63';
+    }
+
     // Sensitive application data (tasks, finances, habits, reminders, push tokens)
-    // requires a verified email address.
+    // requires the authorized owner UID with a verified email address.
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isOwner() && request.auth.token.email_verified == true;
     }
 
     function isValidId(id) {
@@ -69,17 +74,17 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
-      allow create: if isSignedIn() && isValidId(userId) && userId == request.auth.uid
+      allow get: if isOwner() && isValidId(userId) && userId == request.auth.uid;
+      allow create: if isOwner() && isValidId(userId) && userId == request.auth.uid
         && isValidUser(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isSignedIn() && isValidId(userId) && userId == request.auth.uid
+      allow update: if isOwner() && isValidId(userId) && userId == request.auth.uid
         && isValidUser(incoming())
         && isOwnerImmutable()
         && incoming().email == existing().email
         && incoming().updatedAt == request.time;
-      allow delete: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow delete: if isOwner() && isValidId(userId) && userId == request.auth.uid;
     }
 
     // ---------- 2. USER SETTINGS (Owner-only; readable pre-verification for theme/timezone) ----------
@@ -94,10 +99,10 @@ service cloud.firestore {
     }
 
     match /userSettings/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
-      allow create: if isSignedIn() && isValidId(userId) && userId == request.auth.uid && isValidSettings(incoming());
-      allow update: if isSignedIn() && isValidId(userId) && userId == request.auth.uid && isValidSettings(incoming()) && isOwnerImmutable();
-      allow delete: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow get: if isOwner() && isValidId(userId) && userId == request.auth.uid;
+      allow create: if isOwner() && isValidId(userId) && userId == request.auth.uid && isValidSettings(incoming());
+      allow update: if isOwner() && isValidId(userId) && userId == request.auth.uid && isValidSettings(incoming()) && isOwnerImmutable();
+      allow delete: if isOwner() && isValidId(userId) && userId == request.auth.uid;
     }
 
     // ---------- 3. TASKS (Verified owner only) ----------
@@ -387,7 +392,7 @@ service cloud.firestore {
       allow update: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid
         && incoming().userId == request.auth.uid
         && existing().userId == request.auth.uid;
-      allow delete: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow delete: if isOwner() && isValidId(userId) && userId == request.auth.uid;
     }
 
     match /pushSubscriptions/{subId} {

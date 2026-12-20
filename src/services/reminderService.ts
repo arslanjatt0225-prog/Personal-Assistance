@@ -13,6 +13,7 @@ import {
 import { auth, db } from '../lib/firebase.ts';
 import { OperationType, handleFirestoreError } from '../lib/firebaseErrors.ts';
 import type { ReminderItem } from '../lib/types.ts';
+import { localDateTimeToUtcIso } from './firestoreHelpers.ts';
 
 const COL = 'reminders';
 const HISTORY_COL = 'notificationHistory';
@@ -45,7 +46,7 @@ export async function listReminders(uid: string): Promise<ReminderItem[]> {
   }
 }
 
-export async function createReminder(input: Omit<ReminderItem, 'id'>): Promise<string> {
+export async function createReminder(input: Omit<ReminderItem, 'id'>, timezone = 'Asia/Karachi'): Promise<string> {
   const user = auth.currentUser;
   if (!user) throw new Error('Not signed in.');
   try {
@@ -73,7 +74,7 @@ export async function createReminder(input: Omit<ReminderItem, 'id'>): Promise<s
         title: input.title.trim().slice(0, 140),
         body: input.description.trim().slice(0, 300) || `Scheduled reminder at ${input.time}`,
         url: '/?module=reminders',
-        scheduledFor: `${input.date}T${input.time}:00`,
+        scheduledFor: localDateTimeToUtcIso(input.date, input.time, timezone),
         status: 'scheduled',
         soundEnabled: input.soundEnabled,
         vibrationEnabled: input.vibrationEnabled,
