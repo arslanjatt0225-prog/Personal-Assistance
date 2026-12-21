@@ -2,10 +2,10 @@
 // In local dev / AI Studio single-server preview it defaults to same-origin /api.
 const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '').replace(/\/$/, '');
 
-let onUnauthorized: (() => void) | null = null;
+let onOwnerKeyRequired: (() => void) | null = null;
 
-export function setUnauthorizedHandler(handler: () => void) {
-  onUnauthorized = handler;
+export function setOwnerKeyRequiredHandler(handler: () => void) {
+  onOwnerKeyRequired = handler;
 }
 
 export function apiUrl(path: string): string {
@@ -31,28 +31,22 @@ export interface BackendHealthStatus {
     connected: boolean;
     status: string;
     configured: boolean;
+    databaseName?: string | null;
     error?: string;
   };
+  ownerLockEnabled: boolean;
+  productionLockMissing: boolean;
+  ownerPaired: boolean;
   webPushConfigured: boolean;
 }
 
-const AUTH_EXEMPT_PATHS = new Set([
-  '/health',
-  '/health/reconnect',
-  '/auth/login',
-  '/auth/register',
-  '/auth/logout',
-  '/auth/forgot-password',
-  '/auth/reset-password',
-  '/auth/me',
-]);
+const PUBLIC_PATHS = new Set(['/health', '/health/reconnect', '/owner/activate']);
 
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  // Custom header satisfies backend CSRF check on cookie-authenticated mutations
   if (!headers.has('X-Requested-With')) {
     headers.set('X-Requested-With', 'XMLHttpRequest');
   }
@@ -65,7 +59,20 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
       headers,
     });
   } catch {
-    throw new ApiError(0, 'Unable to reach the Mera Reminder API server. Check your internet connection or VITE_API_BASE_URL.', 'NETWORK_ERROR');
+    throw new ApiError(
+      0,
+      'Unable to reach the Mera Reminder API server. Check your internet connection or VITE_API_BASE_URL.',
+      'NETWORK_ERROR'
+    );
+  }
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    throw new ApiError(
+      res.status || 502,
+      'Backend API server is not connected. Deploy the Express backend and set VITE_API_BASE_URL on Netlify.',
+      'BACKEND_NOT_CONNECTED'
+    );
   }
 
   let payload: { success?: boolean; data?: T; error?: string; code?: string } | null = null;
@@ -76,8 +83,8 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   }
 
   const normalizedPath = path.split('?')[0];
-  if (res.status === 401 && !AUTH_EXEMPT_PATHS.has(normalizedPath) && onUnauthorized) {
-    onUnauthorized();
+  if (res.status === 401 && !PUBLIC_PATHS.has(normalizedPath) && onOwnerKeyRequired) {
+    onOwnerKeyRequired();
   }
 
   if (!res.ok || payload?.success === false) {
@@ -95,13 +102,55 @@ export async function reconnectBackendDatabase(): Promise<BackendHealthStatus> {
   return apiRequest<BackendHealthStatus>('/health/reconnect', { method: 'POST' });
 }
 
+/**
+ * Silently exchanges a one-time private owner link fragment (/#owner=<KEY> or /#unlock=<KEY>)
+ * for a persistent HTTP-only signed cookie — immediately strips the hash from the URL bar
+ * and never shows a Login or Signup screen.
+ */
+export async function activateOwnerFromUrlHash(): Promise<{ activated: boolean; attempted: boolean; error?: string }> {
+  const hash = window.location.hash || '';
+  const prefix = hash.startsWith('#owner=') ? '#owner=' : hash.startsWith('#unlock=') ? '#unlock=' : '';
+  if (!prefix) return { activated: false, attempted: false };
+
+  const key = decodeURIComponent(hash.slice(prefix.length)).trim();
+  window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+  if (!key) return { activated: false, attempted: true, error: 'Owner access key was empty.' };
+
+  try {
+    await apiRequest<{ paired: boolean }>('/owner/activate', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    });
+    return { activated: true, attempted: true };
+  } catch (err) {
+    return { activated: false, attempted: true, error: formatApiError(err) };
+  }
+}
+
+export async function activateOwnerKey(key: string): Promise<{ ok: boolean; error?: string }> {
+  const trimmed = key.trim();
+  if (!trimmed) return { ok: false, error: 'Enter your private owner access key.' };
+  try {
+    await apiRequest<{ paired: boolean }>('/owner/activate', {
+      method: 'POST',
+      body: JSON.stringify({ key: trimmed }),
+    });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: formatApiError(err) };
+  }
+}
+
 export function formatApiError(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.code === 'MONGODB_NOT_CONFIGURED') {
       return 'Database is not connected yet. Set MONGODB_URI on the backend server to enable cloud storage.';
     }
-    if (err.status === 401 && !err.message) {
-      return 'Please sign in to access your Mera Reminder workspace.';
+    if (err.code === 'OWNER_LOCK_UNCONFIGURED') {
+      return 'Production security key missing. Set OWNER_ACCESS_KEY on the backend server to protect private records.';
+    }
+    if (err.code === 'OWNER_KEY_REQUIRED') {
+      return 'This personal workspace is protected. Pair this device once with your private owner access key.';
     }
     return err.message;
   }

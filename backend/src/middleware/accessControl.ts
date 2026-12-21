@@ -1,17 +1,20 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
-import { isMongoConfigured, isMongoConnected } from '../config/database.ts';
-import { AuthSessionModel, UserModel } from '../models/index.ts';
-import { SESSION_COOKIE_NAME, clearSessionCookie, hashToken, parseCookies } from '../utils/authCrypto.ts';
+import { connectMongoDB, isMongoConfigured, isMongoConnected } from '../config/database.ts';
+import { UserModel } from '../models/index.ts';
+import { parseCookies } from '../utils/authCrypto.ts';
 
-export interface AuthenticatedUser {
+export const OWNER_COOKIE_NAME = 'mera_owner';
+const OWNER_COOKIE_MAX_AGE_SEC = 180 * 24 * 60 * 60; // 180 days persistent personal device pairing
+
+export interface OwnerContext {
   id: string;
   name: string;
   email: string;
   phone?: string;
   bio?: string;
   avatarUrl?: string;
-  role: 'user' | 'owner';
+  role: 'owner';
   createdAt?: string;
   updatedAt?: string;
 }
@@ -20,8 +23,7 @@ declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
-      user?: AuthenticatedUser;
-      sessionId?: string;
+      user?: OwnerContext;
     }
   }
 }
@@ -30,26 +32,71 @@ export function constantTimeBearerMatch(authHeader: string | undefined, expected
   if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
   const provided = authHeader.slice('Bearer '.length).trim();
   if (!provided) return false;
+  return constantTimeSecretMatch(provided, expectedSecret);
+}
+
+export function constantTimeSecretMatch(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
   const a = crypto.createHash('sha256').update(provided).digest();
-  const b = crypto.createHash('sha256').update(expectedSecret).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
   return crypto.timingSafeEqual(a, b);
 }
 
-export function getOwnerKey(req: Request): string {
-  if (!req.user?.id) {
-    throw new Error('Authenticated user missing from request context.');
+export function getConfiguredOwnerAccessKey(): string {
+  return process.env.OWNER_ACCESS_KEY?.trim() || '';
+}
+
+export function isOwnerLockConfigured(): boolean {
+  return Boolean(getConfiguredOwnerAccessKey());
+}
+
+export function isProductionLockMissing(): boolean {
+  return process.env.NODE_ENV === 'production' && !isOwnerLockConfigured();
+}
+
+export function signOwnerCookieValue(secret: string): string {
+  return crypto.createHmac('sha256', secret).update('mera-reminder-single-owner-v1').digest('base64url');
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (proto === 'https') return true;
+  return process.env.NODE_ENV === 'production';
+}
+
+export function setOwnerCookie(req: Request, res: Response, secret: string): void {
+  const token = signOwnerCookieValue(secret);
+  const parts = [
+    `${OWNER_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${OWNER_COOKIE_MAX_AGE_SEC}`,
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
   }
-  return req.user.id;
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+export function clearOwnerCookie(req: Request, res: Response): void {
+  const parts = [`${OWNER_COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'Max-Age=0'];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
 }
 
 function isOriginTrustedForCookieMutation(req: Request): boolean {
   const method = req.method.toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
-  // Custom header cannot be set cross-site by simple form posts without CORS preflight approval
   if (req.headers['x-requested-with'] === 'XMLHttpRequest') return true;
-
   const origin = req.headers.origin;
-  if (!origin) return true; // Non-browser clients / same-origin curl without Origin header
+  if (!origin) return true;
 
   try {
     const originUrl = new URL(origin);
@@ -57,7 +104,9 @@ function isOriginTrustedForCookieMutation(req: Request): boolean {
     if (forwardedHost && originUrl.host === forwardedHost) return true;
     if (originUrl.hostname.endsWith('.run.app')) return true;
     const allowed = new Set([
+      'https://merareminder.netlify.app',
       'https://mera-reminder-765fa2.netlify.app',
+      'https://earnest-crostata-5285ad.netlify.app',
       ...(process.env.CORS_ORIGIN || '')
         .split(',')
         .map((s) => s.trim())
@@ -69,85 +118,111 @@ function isOriginTrustedForCookieMutation(req: Request): boolean {
   }
 }
 
-/**
- * Verifies HTTP-only session cookie (or optional Authorization: Bearer token)
- * against hashed AuthSession documents stored in MongoDB Atlas.
- */
-export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+export function getOwnerKey(req: Request): string {
+  return req.user?.id || 'owner';
+}
+
+// Short cache to avoid looking up the single owner document on every request
+let cachedOwner: { email: string; value: OwnerContext; expiresAt: number } | null = null;
+
+export async function resolveSingleOwnerContext(): Promise<OwnerContext> {
+  const ownerEmail = (process.env.OWNER_EMAIL || 'arslanjatt0225@gmail.com').trim().toLowerCase();
+  const ownerName = (process.env.OWNER_DISPLAY_NAME || 'Arslan Jutt').trim();
+  const now = Date.now();
+
+  if (cachedOwner && cachedOwner.email === ownerEmail && cachedOwner.expiresAt > now) {
+    return cachedOwner.value;
+  }
+
+  let context: OwnerContext = {
+    id: 'owner',
+    name: ownerName,
+    email: ownerEmail,
+    phone: '',
+    bio: '',
+    avatarUrl: '',
+    role: 'owner',
+  };
+
   try {
-    const cookies = parseCookies(req.headers.cookie);
-    const cookieToken = cookies[SESSION_COOKIE_NAME];
-    const authHeader = req.headers.authorization;
-    const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+    const existingOwner = await UserModel.findOne({ email: ownerEmail }).lean();
+    if (existingOwner?._id) {
+      context = {
+        id: String(existingOwner._id),
+        name: String(existingOwner.name || ownerName),
+        email: String(existingOwner.email || ownerEmail),
+        phone: String(existingOwner.phone || ''),
+        bio: String(existingOwner.bio || ''),
+        avatarUrl: String(existingOwner.avatarUrl || ''),
+        role: 'owner',
+      };
+    }
+  } catch {
+    // Fallback cleanly to 'owner' if user collection lookup fails
+  }
 
-    const rawToken = cookieToken || bearerToken;
-    if (!rawToken) {
-      res.status(401).json({
+  cachedOwner = { email: ownerEmail, value: context, expiresAt: now + 30_000 };
+  return context;
+}
+
+export function clearOwnerContextCache(): void {
+  cachedOwner = null;
+}
+
+/**
+ * Single-owner private access guard (zero Login/Signup UI).
+ * - In production, fails closed (503) if OWNER_ACCESS_KEY is unset.
+ * - When OWNER_ACCESS_KEY is set, requires either the HTTP-only signed owner cookie
+ *   (issued once via POST /api/owner/activate) or Authorization: Bearer <OWNER_ACCESS_KEY>.
+ * - Never exposes private MongoDB records or financial APIs publicly.
+ */
+export async function requireOwnerAccess(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const expectedKey = getConfiguredOwnerAccessKey();
+
+    if (isProductionLockMissing()) {
+      res.status(503).json({
         success: false,
-        error: 'Please sign in to access your Mera Reminder workspace.',
-        code: 'AUTH_REQUIRED',
+        error: 'Private access key missing. Set OWNER_ACCESS_KEY on the backend server to protect personal records.',
+        code: 'OWNER_LOCK_UNCONFIGURED',
       });
       return;
     }
 
-    // CSRF protection on cookie-authenticated mutations
-    if (cookieToken && !bearerToken && !isOriginTrustedForCookieMutation(req)) {
-      res.status(403).json({
-        success: false,
-        error: 'Cross-site request blocked.',
-        code: 'CSRF_BLOCKED',
-      });
-      return;
+    if (expectedKey) {
+      const cookies = parseCookies(req.headers.cookie);
+      const cookieSig = cookies[OWNER_COOKIE_NAME] || '';
+      const expectedSig = signOwnerCookieValue(expectedKey);
+      const validCookie = Boolean(cookieSig) && constantTimeSecretMatch(cookieSig, expectedSig);
+      const validBearer = constantTimeBearerMatch(req.headers.authorization, expectedKey);
+
+      if (!validCookie && !validBearer) {
+        res.status(401).json({
+          success: false,
+          error: 'This personal workspace is protected. Pair this device with your private OWNER_ACCESS_KEY once to continue.',
+          code: 'OWNER_KEY_REQUIRED',
+        });
+        return;
+      }
+
+      if (validCookie && !validBearer && !isOriginTrustedForCookieMutation(req)) {
+        res.status(403).json({
+          success: false,
+          error: 'Cross-site request blocked.',
+          code: 'CSRF_BLOCKED',
+        });
+        return;
+      }
     }
 
-    const tokenHash = hashToken(rawToken);
-    const session = await AuthSessionModel.findOne({
-      tokenHash,
-      expiresAt: { $gt: new Date() },
-    });
-
-    if (!session) {
-      if (cookieToken) clearSessionCookie(req, res);
-      res.status(401).json({
-        success: false,
-        error: 'Your session has expired. Please sign in again.',
-        code: 'SESSION_EXPIRED',
-      });
-      return;
-    }
-
-    const userDoc = await UserModel.findById(session.userId);
-    if (!userDoc) {
-      await AuthSessionModel.deleteOne({ _id: session._id });
-      if (cookieToken) clearSessionCookie(req, res);
-      res.status(401).json({
-        success: false,
-        error: 'Account not found. Please sign in again.',
-        code: 'AUTH_REQUIRED',
-      });
-      return;
-    }
-
-    const u = userDoc.toJSON() as unknown as AuthenticatedUser;
-    req.user = {
-      id: u.id,
-      name: u.name,
-      email: u.email,
-      phone: u.phone || '',
-      bio: u.bio || '',
-      avatarUrl: u.avatarUrl || '',
-      role: u.role === 'owner' ? 'owner' : 'user',
-      createdAt: u.createdAt,
-      updatedAt: u.updatedAt,
-    };
-    req.sessionId = String(session._id);
+    req.user = await resolveSingleOwnerContext();
     next();
   } catch (err) {
     next(err);
   }
 }
 
-export function requireDatabase(_req: Request, res: Response, next: NextFunction): void {
+export async function requireDatabase(_req: Request, res: Response, next: NextFunction): Promise<void> {
   if (!isMongoConfigured()) {
     res.status(503).json({
       success: false,
@@ -157,12 +232,15 @@ export function requireDatabase(_req: Request, res: Response, next: NextFunction
     return;
   }
   if (!isMongoConnected()) {
-    res.status(503).json({
-      success: false,
-      error: 'MongoDB Atlas is currently unreachable. Check MONGODB_URI and Atlas network access.',
-      code: 'MONGODB_DISCONNECTED',
-    });
-    return;
+    const ok = await connectMongoDB();
+    if (!ok || !isMongoConnected()) {
+      res.status(503).json({
+        success: false,
+        error: 'MongoDB Atlas is currently unreachable. Check MONGODB_URI and Atlas network access.',
+        code: 'MONGODB_DISCONNECTED',
+      });
+      return;
+    }
   }
   next();
 }

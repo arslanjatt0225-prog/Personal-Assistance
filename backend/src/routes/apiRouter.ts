@@ -2,20 +2,20 @@ import { Router } from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { connectMongoDB, getDatabaseStatus } from '../config/database.ts';
 import {
-  changePassword,
-  forgotPassword,
-  login,
-  logout,
-  me,
-  register,
-  resetPassword,
-} from '../controllers/authControllers.ts';
-import {
+  OWNER_COOKIE_NAME,
+  constantTimeBearerMatch,
+  constantTimeSecretMatch,
   createRateLimiter,
-  requireAuth,
+  getConfiguredOwnerAccessKey,
+  isOwnerLockConfigured,
+  isProductionLockMissing,
   requireCronSecret,
   requireDatabase,
+  requireOwnerAccess,
+  setOwnerCookie,
+  signOwnerCookieValue,
 } from '../middleware/accessControl.ts';
+import { parseCookies } from '../utils/authCrypto.ts';
 import { getWebPushStatus } from '../services/notificationService.ts';
 import {
   checkInChallenge,
@@ -79,63 +79,89 @@ const asyncHandler =
     Promise.resolve(fn(req, res, next)).catch(next);
   };
 
+function healthPayload(req: Request) {
+  const db = getDatabaseStatus();
+  const push = getWebPushStatus();
+  const expectedKey = getConfiguredOwnerAccessKey();
+  const cookies = parseCookies(req.headers.cookie);
+  const validCookie =
+    Boolean(expectedKey) &&
+    Boolean(cookies[OWNER_COOKIE_NAME]) &&
+    constantTimeSecretMatch(cookies[OWNER_COOKIE_NAME], signOwnerCookieValue(expectedKey));
+  const validBearer = Boolean(expectedKey) && constantTimeBearerMatch(req.headers.authorization, expectedKey);
+
+  return {
+    status: db.connected ? 'ok' : 'degraded',
+    engine: 'mongodb-mongoose',
+    database: db,
+    ownerLockEnabled: isOwnerLockConfigured(),
+    productionLockMissing: isProductionLockMissing(),
+    ownerPaired: !expectedKey || validCookie || validBearer,
+    webPushConfigured: push.configured,
+  };
+}
+
 export function createApiRouter(): Router {
   const router = Router();
-  const authLimiter = createRateLimiter({
+  const limiter = createRateLimiter({
     windowMs: 60_000,
     maxRequests: 25,
-    message: 'Too many authentication attempts. Please wait a minute.',
+    message: 'Too many attempts. Please wait a minute.',
   });
 
   // Public non-secret health & reconnect endpoints
-  router.get('/health', (_req, res) => {
-    const db = getDatabaseStatus();
-    const push = getWebPushStatus();
-    res.json({
-      success: true,
-      data: {
-        status: 'ok',
-        engine: 'mongodb-mongoose',
-        database: db,
-        webPushConfigured: push.configured,
-      },
-    });
+  router.get('/health', (req, res) => {
+    res.json({ success: true, data: healthPayload(req) });
   });
 
   router.post(
     '/health/reconnect',
-    authLimiter,
-    asyncHandler(async (_req, res) => {
+    limiter,
+    asyncHandler(async (req, res) => {
       await connectMongoDB();
-      const db = getDatabaseStatus();
-      const push = getWebPushStatus();
-      res.json({
-        success: true,
-        data: {
-          status: 'ok',
-          engine: 'mongodb-mongoose',
-          database: db,
-          webPushConfigured: push.configured,
-        },
-      });
+      res.json({ success: true, data: healthPayload(req) });
     })
   );
 
-  // Public Auth routes (database required)
-  router.post('/auth/register', authLimiter, requireDatabase, asyncHandler(register));
-  router.post('/auth/login', authLimiter, requireDatabase, asyncHandler(login));
-  router.post('/auth/logout', asyncHandler(logout));
-  router.post('/auth/forgot-password', authLimiter, requireDatabase, asyncHandler(forgotPassword));
-  router.post('/auth/reset-password', authLimiter, requireDatabase, asyncHandler(resetPassword));
-  router.get('/auth/me', requireDatabase, requireAuth, asyncHandler(me));
-  router.post('/auth/change-password', requireDatabase, requireAuth, asyncHandler(changePassword));
+  // Silent single-owner device pairing endpoint (no Login/Signup UI)
+  router.post('/owner/activate', limiter, (req, res) => {
+    const expectedKey = getConfiguredOwnerAccessKey();
+    if (isProductionLockMissing()) {
+      res.status(503).json({
+        success: false,
+        error: 'OWNER_ACCESS_KEY is not configured on the backend server.',
+        code: 'OWNER_LOCK_UNCONFIGURED',
+      });
+      return;
+    }
+    if (!expectedKey) {
+      res.json({ success: true, data: { paired: true, required: false } });
+      return;
+    }
+
+    const bodyKey = typeof req.body?.key === 'string' ? req.body.key.trim() : '';
+    const validBearer = constantTimeBearerMatch(req.headers.authorization, expectedKey);
+    const validBody = Boolean(bodyKey) && constantTimeSecretMatch(bodyKey, expectedKey);
+
+    if (!validBearer && !validBody) {
+      res.status(401).json({
+        success: false,
+        error: 'Invalid owner access key.',
+        code: 'OWNER_KEY_REQUIRED',
+      });
+      return;
+    }
+
+    setOwnerCookie(req, res, expectedKey);
+    res.json({ success: true, data: { paired: true, required: true } });
+  });
 
   // Server-side cron endpoint for background Web Push dispatch
   router.post('/cron/dispatch-notifications', requireCronSecret, requireDatabase, asyncHandler(cronDispatch));
 
-  // Protect ALL private application routes with real session authentication & DB check
+  // Protect ALL private personal & financial API routes with DB check + single-owner backend guard
   router.use(requireDatabase);
-  router.use(requireAuth);
+  router.use(requireOwnerAccess);
 
   // Overview, Search, Reports, Settings, Export
   router.get('/dashboard', asyncHandler(getDashboard));

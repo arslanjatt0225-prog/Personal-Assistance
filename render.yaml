@@ -13,18 +13,14 @@ services:
         value: 3000
       - key: MONGODB_URI
         sync: false
+      - key: OWNER_ACCESS_KEY
+        generateValue: true
       - key: CORS_ORIGIN
-        value: https://mera-reminder-765fa2.netlify.app
-      - key: APP_URL
-        value: https://mera-reminder-765fa2.netlify.app
+        value: https://merareminder.netlify.app
       - key: OWNER_DISPLAY_NAME
         value: Arslan Jutt
       - key: OWNER_EMAIL
         value: arslanjatt0225@gmail.com
-      - key: RESEND_API_KEY
-        sync: false
-      - key: EMAIL_FROM
-        value: Mera Reminder <noreply@example.com>
       - key: VAPID_PUBLIC_KEY
         sync: false
       - key: VAPID_PRIVATE_KEY

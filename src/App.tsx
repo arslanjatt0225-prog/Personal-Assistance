@@ -9,8 +9,7 @@ import {
   Crown,
   Database,
   Home,
-  Loader2,
-  LogOut,
+  Lock,
   Menu,
   Moon,
   MoonStar,
@@ -26,11 +25,13 @@ import {
   X,
 } from 'lucide-react';
 import {
+  activateOwnerFromUrlHash,
+  activateOwnerKey,
   checkBackendHealth,
   formatApiError,
   localTodayIso,
   reconnectBackendDatabase,
-  setUnauthorizedHandler,
+  setOwnerKeyRequiredHandler,
   type BackendHealthStatus,
 } from './lib/api.ts';
 import {
@@ -39,14 +40,12 @@ import {
   DEFAULT_TASK_CATEGORIES,
 } from './lib/helpers.ts';
 import type { DashboardData, NavModule, PublicUser, ThemeMode, UserSettings } from './lib/types.ts';
-import { fetchCurrentSession, logoutAccount } from './services/authService.ts';
 import { globalSearch, loadDashboardData } from './services/dashboardService.ts';
 import { logHabitEntry } from './services/habitService.ts';
 import { getUserSettingsWithCategories, updateUserSettingsDoc } from './services/settingsService.ts';
 import { updateTask } from './services/taskService.ts';
 import { ModalSheet, PageTransition } from './components/MotionPrimitives.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
-import { AuthView, type AuthMode } from './modules/AuthView.tsx';
 import { DashboardView } from './modules/DashboardView.tsx';
 import { DailyPlannerView } from './modules/DailyPlannerView.tsx';
 import { DailyTargetsView } from './modules/DailyTargetsView.tsx';
@@ -61,24 +60,16 @@ import { ReportsView } from './modules/ReportsView.tsx';
 import { NotificationsView } from './modules/NotificationsView.tsx';
 import { SettingsView } from './modules/SettingsView.tsx';
 
-function readAuthRouteFromUrl(): { mode: AuthMode; token: string } {
-  const path = window.location.pathname.toLowerCase();
-  const params = new URLSearchParams(window.location.search);
-  if (path === '/signup' || path === '/register') return { mode: 'signup', token: '' };
-  if (path === '/forgot-password') return { mode: 'forgot', token: '' };
-  if (path === '/reset-password') return { mode: 'reset', token: params.get('token') || '' };
-  return { mode: 'login', token: '' };
-}
-
-function pathForAuthMode(mode: AuthMode, token?: string): string {
-  if (mode === 'signup') return '/signup';
-  if (mode === 'forgot') return '/forgot-password';
-  if (mode === 'reset') return token ? `/reset-password?token=${encodeURIComponent(token)}` : '/reset-password';
-  return '/login';
-}
+const DEFAULT_PROFILE: PublicUser = {
+  id: 'owner',
+  name: 'Arslan Jutt',
+  email: 'arslanjatt0225@gmail.com',
+  createdAt: new Date().toISOString(),
+  updatedAt: new Date().toISOString(),
+};
 
 const DEFAULT_SETTINGS: UserSettings = {
-  userId: '',
+  userId: 'owner',
   theme: 'light',
   timezone: 'Asia/Karachi',
   dateFormat: 'MMM D, YYYY',
@@ -180,12 +171,7 @@ function createEmptyDashboard(timezone: string, currency: string): DashboardData
 }
 
 export default function App() {
-  const [authUser, setAuthUser] = useState<PublicUser | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
-  const [authMode, setAuthMode] = useState<AuthMode>(() => readAuthRouteFromUrl().mode);
-  const [resetToken, setResetToken] = useState<string>(() => readAuthRouteFromUrl().token);
-  const [loggingOut, setLoggingOut] = useState(false);
-
+  const [user, setUser] = useState<PublicUser>(DEFAULT_PROFILE);
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [activeModule, setActiveModule] = useState<NavModule>('dashboard');
   const [dashboard, setDashboard] = useState<DashboardData>(() =>
@@ -195,6 +181,9 @@ export default function App() {
 
   const [health, setHealth] = useState<BackendHealthStatus | null>(null);
   const [healthChecked, setHealthChecked] = useState(false);
+  const [ownerPaired, setOwnerPaired] = useState(true);
+  const [ownerKeyInput, setOwnerKeyInput] = useState('');
+  const [pairBusy, setPairBusy] = useState(false);
   const [retryBusy, setRetryBusy] = useState(false);
   const [appError, setAppError] = useState('');
 
@@ -223,78 +212,47 @@ export default function App() {
     root.classList.toggle('dark', isDark);
   }, [themeMode]);
 
-  // Listen to browser back/forward for auth URLs
-  useEffect(() => {
-    const onPop = () => {
-      const next = readAuthRouteFromUrl();
-      setAuthMode(next.mode);
-      setResetToken(next.token);
-    };
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
-
+  const apiReachable = Boolean(health);
   const dbConnected = Boolean(health?.database?.connected);
-  const cloudReady = dbConnected && Boolean(authUser);
-
-  const clearClientSession = useCallback(() => {
-    setAuthUser(null);
-    setSettings(DEFAULT_SETTINGS);
-    setDashboard(createEmptyDashboard(DEFAULT_SETTINGS.timezone, DEFAULT_SETTINGS.currency));
-    setSearchResults(null);
-    setSearchQuery('');
-    setSearchOpen(false);
-    setActiveModule('dashboard');
-    setAppError('');
-    setMobileMenuOpen(false);
-  }, []);
+  const productionLockMissing = Boolean(health?.productionLockMissing);
+  const needsOwnerPair = Boolean(health?.ownerLockEnabled && !ownerPaired);
+  const cloudReady = dbConnected && !productionLockMissing && !needsOwnerPair;
 
   const bootstrapConnection = useCallback(async () => {
     setAppError('');
     try {
+      const hashRes = await activateOwnerFromUrlHash();
+      if (hashRes.attempted && !hashRes.activated && hashRes.error) {
+        setAppError(hashRes.error);
+      }
       const h = await checkBackendHealth();
       setHealth(h);
-      if (h.database.connected) {
-        try {
-          const session = await fetchCurrentSession();
-          setAuthUser(session.user);
-        } catch {
-          setAuthUser(null);
-        }
-      } else {
-        setAuthUser(null);
-      }
+      setOwnerPaired(Boolean(!h.ownerLockEnabled || h.ownerPaired || hashRes.activated));
     } catch (err) {
       setHealth(null);
-      setAuthUser(null);
       setAppError(formatApiError(err));
     } finally {
       setHealthChecked(true);
-      setAuthChecked(true);
     }
   }, []);
 
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      clearClientSession();
-      setAuthMode('login');
-      if (window.location.pathname !== '/login') {
-        window.history.replaceState(null, '', '/login');
-      }
+    setOwnerKeyRequiredHandler(() => {
+      setOwnerPaired(false);
     });
     void bootstrapConnection();
-  }, [bootstrapConnection, clearClientSession]);
+  }, [bootstrapConnection]);
 
   const loadDashboardAndMeta = useCallback(async () => {
-    if (!cloudReady || !authUser) return;
+    if (!cloudReady) return;
     setDashboardLoading(true);
     try {
       const [dash, cfg] = await Promise.all([
-        loadDashboardData(authUser.id, localTodayIso(tz)),
-        getUserSettingsWithCategories(authUser.id),
+        loadDashboardData(user.id, localTodayIso(tz)),
+        getUserSettingsWithCategories(user.id),
       ]);
       setDashboard(dash);
-      setAuthUser(cfg.profile);
+      setUser(cfg.profile);
       setSettings(cfg.settings);
       setThemeMode(cfg.settings.theme || 'light');
       setCategories(cfg.categories);
@@ -304,7 +262,7 @@ export default function App() {
     } finally {
       setDashboardLoading(false);
     }
-  }, [cloudReady, authUser?.id, tz]);
+  }, [cloudReady, tz, user.id]);
 
   useEffect(() => {
     if (cloudReady) {
@@ -314,17 +272,17 @@ export default function App() {
 
   // Global search debounced
   useEffect(() => {
-    if (!searchOpen || !cloudReady || !authUser || !searchQuery.trim()) {
+    if (!searchOpen || !cloudReady || !searchQuery.trim()) {
       setSearchResults(null);
       return;
     }
     const timer = setTimeout(() => {
-      globalSearch(authUser.id, searchQuery)
+      globalSearch(user.id, searchQuery)
         .then(setSearchResults)
         .catch(() => setSearchResults(null));
     }, 220);
     return () => clearTimeout(timer);
-  }, [searchOpen, searchQuery, cloudReady, authUser]);
+  }, [searchOpen, searchQuery, cloudReady, user.id]);
 
   const handleRetryConnection = async () => {
     setRetryBusy(true);
@@ -332,14 +290,7 @@ export default function App() {
     try {
       const h = await reconnectBackendDatabase();
       setHealth(h);
-      if (h.database.connected) {
-        try {
-          const session = await fetchCurrentSession();
-          setAuthUser(session.user);
-        } catch {
-          setAuthUser(null);
-        }
-      }
+      setOwnerPaired(Boolean(!h.ownerLockEnabled || h.ownerPaired));
     } catch (err) {
       setAppError(formatApiError(err));
     } finally {
@@ -347,36 +298,18 @@ export default function App() {
     }
   };
 
-  const handleAuthModeChange = (mode: AuthMode, token?: string) => {
-    setAuthMode(mode);
-    setResetToken(token || '');
-    const target = pathForAuthMode(mode, token);
-    if (`${window.location.pathname}${window.location.search}` !== target) {
-      window.history.pushState(null, '', target);
-    }
-  };
-
-  const handleAuthenticated = (loggedInUser: PublicUser) => {
-    setAuthUser(loggedInUser);
-    setActiveModule('dashboard');
-    setAppError('');
-    const currentPath = window.location.pathname.toLowerCase();
-    if (['/login', '/signup', '/register', '/forgot-password', '/reset-password'].includes(currentPath)) {
-      window.history.replaceState(null, '', '/');
-    }
-  };
-
-  const handleLogout = async () => {
-    setLoggingOut(true);
-    try {
-      await logoutAccount();
-    } catch {
-      // Always clear local view even if server session already expired
-    } finally {
-      setLoggingOut(false);
-      clearClientSession();
-      setAuthMode('login');
-      window.history.replaceState(null, '', '/login');
+  const handleOwnerPairSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPairBusy(true);
+    const res = await activateOwnerKey(ownerKeyInput);
+    setPairBusy(false);
+    if (res.ok) {
+      setOwnerKeyInput('');
+      setOwnerPaired(true);
+      setAppError('');
+      await bootstrapConnection();
+    } else {
+      setAppError(res.error || 'Could not verify owner access key.');
     }
   };
 
@@ -402,42 +335,6 @@ export default function App() {
   };
 
   const activeNavObj = NAV_ITEMS.find((n) => n.id === activeModule) || NAV_ITEMS[0];
-
-  // Initial session check splash
-  if (!authChecked) {
-    return (
-      <MotionConfig reducedMotion="user">
-        <div className="min-h-screen bg-[#0b0e26] text-white flex flex-col items-center justify-center gap-4 p-6">
-          <img src="/icon.svg" alt="Mera Reminder" className="w-14 h-14 rounded-2xl shadow-xl shadow-violet-900/40" />
-          <div className="flex items-center gap-2 text-sm text-indigo-200 font-medium">
-            <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
-            Loading your workspace…
-          </div>
-        </div>
-      </MotionConfig>
-    );
-  }
-
-  // Protected route gate: show Login / Signup / Forgot / Reset when signed out
-  if (!authUser) {
-    return (
-      <MotionConfig reducedMotion="user">
-        <AuthView
-          initialMode={authMode}
-          resetToken={resetToken}
-          dbConnected={dbConnected}
-          dbConfigured={Boolean(health?.database?.configured)}
-          onModeChange={handleAuthModeChange}
-          onAuthenticated={handleAuthenticated}
-          onRetryConnection={handleRetryConnection}
-          retryBusy={retryBusy}
-        />
-        <OfflineIndicator />
-      </MotionConfig>
-    );
-  }
-
-  const user = authUser;
 
   return (
     <MotionConfig reducedMotion="user">
@@ -480,26 +377,14 @@ export default function App() {
 
           <div className="p-4 border-t border-white/10 space-y-3">
             <PWAInstallButton compact />
-            <div className="flex items-center justify-between gap-2 px-1">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-full bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
-                  <Crown className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-white truncate">{user.name}</div>
-                  <div className="text-[10px] text-indigo-200/70 truncate">{user.email}</div>
-                </div>
+            <div className="flex items-center gap-2.5 px-2">
+              <div className="w-8 h-8 rounded-full bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
+                <Crown className="w-4 h-4" />
               </div>
-              <button
-                type="button"
-                onClick={handleLogout}
-                disabled={loggingOut}
-                title="Sign out"
-                aria-label="Sign out"
-                className="p-2 rounded-lg text-indigo-200/80 hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0 disabled:opacity-50"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white truncate">{user.name}</div>
+                <div className="text-[10px] text-indigo-200/70 truncate">Personal Dashboard</div>
+              </div>
             </div>
           </div>
         </aside>
@@ -521,7 +406,7 @@ export default function App() {
                   {activeModule === 'dashboard' ? `${greetingForNow(tz)}, ${user.name.split(' ')[0]}` : activeNavObj.label}
                 </h1>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:block truncate">
-                  {formattedDateBanner(tz)} · {dbConnected ? 'MongoDB Connected' : 'Setup Needed'}
+                  {formattedDateBanner(tz)} · {dbConnected ? 'MongoDB Connected' : apiReachable ? 'Database Setup Needed' : 'Backend API Setup Needed'}
                 </p>
               </div>
             </div>
@@ -556,7 +441,7 @@ export default function App() {
 
           {/* Content Container */}
           <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 pb-24 lg:pb-8 space-y-5">
-            {/* Honest Backend Connection Banner */}
+            {/* Honest Backend / Database Connection Banner */}
             {healthChecked && !dbConnected && (
               <motion.div
                 initial={{ opacity: 0, y: -6 }}
@@ -566,9 +451,13 @@ export default function App() {
                 <div className="flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
                   <Database className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
                   <div>
-                    {health?.database?.configured ? (
+                    {!apiReachable ? (
                       <>
-                        <strong>MongoDB Atlas connection blocked.</strong> Your <code className="font-mono font-semibold">MONGODB_URI</code> is loaded, so add <code className="font-mono font-semibold">0.0.0.0/0</code> under Atlas <strong>Network Access</strong> and click Retry.
+                        <strong>Backend API not connected at this domain.</strong> Deploy the Express backend and set <code className="font-mono font-semibold">VITE_API_BASE_URL</code> in Netlify.
+                      </>
+                    ) : health?.database?.configured ? (
+                      <>
+                        <strong>MongoDB Atlas connection blocked.</strong> Allow your backend IP in Atlas <strong>Network Access</strong> and click Retry.
                       </>
                     ) : (
                       <>
@@ -585,6 +474,44 @@ export default function App() {
                   {retryBusy ? 'Checking…' : 'Retry Connection'}
                 </button>
               </motion.div>
+            )}
+
+            {/* Production fail-closed warning */}
+            {healthChecked && dbConnected && productionLockMissing && (
+              <div className="rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-4 py-3.5 text-xs text-rose-800 dark:text-rose-200">
+                <strong>Private access key missing on server:</strong> set <code className="font-mono font-semibold">OWNER_ACCESS_KEY</code> on the backend host to protect your private records.
+              </div>
+            )}
+
+            {/* One-time personal device pairing strip (no Login / Signup / Forgot Password screen) */}
+            {healthChecked && dbConnected && needsOwnerPair && (
+              <form
+                onSubmit={handleOwnerPairSubmit}
+                className="rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center gap-3"
+              >
+                <div className="flex items-start gap-2.5 text-xs text-indigo-950 dark:text-indigo-100 flex-1">
+                  <Lock className="w-4 h-4 shrink-0 mt-0.5 text-indigo-600 dark:text-indigo-400" />
+                  <div>
+                    <strong>Pair this personal device once</strong> using your <code className="font-mono">OWNER_ACCESS_KEY</code> (or open <code className="font-mono">/#owner=&lt;key&gt;</code>) — no login needed afterward.
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <input
+                    type="password"
+                    value={ownerKeyInput}
+                    onChange={(e) => setOwnerKeyInput(e.target.value)}
+                    placeholder="Owner access key"
+                    className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-slate-700 text-xs w-44"
+                  />
+                  <button
+                    type="submit"
+                    disabled={pairBusy}
+                    className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  >
+                    {pairBusy ? 'Pairing…' : 'Pair Device'}
+                  </button>
+                </div>
+              </form>
             )}
 
             {appError && (
@@ -615,12 +542,14 @@ export default function App() {
                     <Database className="w-6 h-6" />
                   </div>
                   <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                    {!dbConnected ? 'Waiting for MongoDB Atlas' : 'Private Workspace Locked'}
+                    {!apiReachable ? 'Waiting for Backend API' : !dbConnected ? 'Waiting for MongoDB Atlas' : 'Pair This Device'}
                   </h2>
                   <p className="text-sm text-slate-600 dark:text-slate-300 max-w-md mx-auto">
-                    {!dbConnected
+                    {!apiReachable
+                      ? `Deploy the Express backend and set VITE_API_BASE_URL in Netlify to load ${activeNavObj.label}.`
+                      : !dbConnected
                       ? `Configure MONGODB_URI on the backend server and retry to view and save ${activeNavObj.label}.`
-                      : `Unlock your private workspace above to access ${activeNavObj.label}.`}
+                      : `Enter your OWNER_ACCESS_KEY above once to access ${activeNavObj.label}.`}
                   </p>
                   <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
                     <button
@@ -687,12 +616,11 @@ export default function App() {
                   user={user}
                   settings={settings}
                   cloudReady={cloudReady}
-                  onUserUpdated={setAuthUser}
+                  onUserUpdated={setUser}
                   onSettingsUpdated={(s) => {
                     setSettings(s);
                     setThemeMode(s.theme);
                   }}
-                  onLogout={handleLogout}
                 />
               )}
             </PageTransition>
@@ -788,17 +716,8 @@ export default function App() {
                     );
                   })}
                 </div>
-                <div className="p-4 border-t border-white/10 space-y-2.5">
+                <div className="p-4 border-t border-white/10">
                   <PWAInstallButton compact />
-                  <button
-                    type="button"
-                    onClick={handleLogout}
-                    disabled={loggingOut}
-                    className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-rose-500/25 text-indigo-100 hover:text-rose-200 text-xs font-bold transition cursor-pointer disabled:opacity-50"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    {loggingOut ? 'Signing out…' : 'Sign Out'}
-                  </button>
                 </div>
               </motion.div>
             </motion.div>
@@ -825,7 +744,7 @@ export default function App() {
           </div>
           <div className="max-h-96 overflow-y-auto p-4 space-y-3 text-sm">
             {!cloudReady ? (
-              <p className="text-xs text-slate-500 text-center py-6">Connect MongoDB Atlas to search across your workspace.</p>
+              <p className="text-xs text-slate-500 text-center py-6">Connect your backend &amp; MongoDB Atlas to search across your workspace.</p>
             ) : !searchQuery.trim() ? (
               <p className="text-xs text-slate-500 text-center py-6">Start typing to search across your workspace.</p>
             ) : !searchResults ? (

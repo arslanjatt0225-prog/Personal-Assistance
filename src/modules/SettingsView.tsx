@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
-import { Database, Download, Eye, EyeOff, KeyRound, LogOut, Settings, User } from 'lucide-react';
+import { Database, Download, Settings, User } from 'lucide-react';
 import { formatApiError } from '../lib/api.ts';
 import type { PublicUser, ThemeMode, UserSettings } from '../lib/types.ts';
-import { changeAccountPassword } from '../services/authService.ts';
 import { exportAllUserData, updateUserSettingsDoc } from '../services/settingsService.ts';
 import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
 
@@ -12,7 +11,6 @@ interface SettingsViewProps {
   cloudReady?: boolean;
   onUserUpdated: (user: PublicUser) => void;
   onSettingsUpdated: (settings: UserSettings) => void;
-  onLogout?: () => void;
 }
 
 const TIMEZONES = [
@@ -32,7 +30,6 @@ export function SettingsView({
   cloudReady = true,
   onUserUpdated,
   onSettingsUpdated,
-  onLogout,
 }: SettingsViewProps) {
   const [name, setName] = useState(user.name);
   const [phone, setPhone] = useState(user.phone || '');
@@ -45,12 +42,6 @@ export function SettingsView({
   const [timeFormat, setTimeFormat] = useState(settings.timeFormat);
   const [currency, setCurrency] = useState(settings.currency);
 
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPasswords, setShowPasswords] = useState(false);
-  const [pwBusy, setPwBusy] = useState(false);
-
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
@@ -59,7 +50,7 @@ export function SettingsView({
     setError('');
     setMessage('');
     if (!cloudReady) {
-      setError('Connect MongoDB Atlas (MONGODB_URI) on the backend server to save profile updates.');
+      setError('Connect MongoDB Atlas on the backend server to save profile updates.');
       return;
     }
     try {
@@ -93,7 +84,7 @@ export function SettingsView({
     setError('');
     setMessage('');
     if (!cloudReady) {
-      setError('Connect MongoDB Atlas (MONGODB_URI) to export your cloud backup.');
+      setError('Connect MongoDB Atlas to export your cloud backup.');
       return;
     }
     try {
@@ -108,32 +99,6 @@ export function SettingsView({
       setMessage('MongoDB JSON backup downloaded.');
     } catch (err) {
       setError(formatApiError(err));
-    }
-  };
-
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setMessage('');
-    if (newPassword.length < 8) {
-      setError('New password must be at least 8 characters long.');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setError('New password and confirmation do not match.');
-      return;
-    }
-    setPwBusy(true);
-    try {
-      const res = await changeAccountPassword({ currentPassword, newPassword, confirmPassword });
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setMessage(res.message || 'Password changed successfully.');
-    } catch (err) {
-      setError(formatApiError(err));
-    } finally {
-      setPwBusy(false);
     }
   };
 
@@ -155,7 +120,7 @@ export function SettingsView({
         <Database className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
         <span>
           <strong>Backend Database:</strong> MongoDB Atlas (via Node.js + Express REST API).{' '}
-          {cloudReady ? 'Connected and syncing live.' : 'Waiting for MONGODB_URI configuration on the server.'}
+          {cloudReady ? 'Connected and syncing live.' : 'Waiting for backend/database connection.'}
         </span>
       </div>
 
@@ -316,85 +281,10 @@ export function SettingsView({
           </button>
         </form>
 
-        <form onSubmit={handleChangePassword} className="lg:col-span-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-sm">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-base font-bold flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-violet-600" /> Account Security &amp; Password
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">Change your password to revoke all other signed-in devices.</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowPasswords((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600 cursor-pointer"
-            >
-              {showPasswords ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              {showPasswords ? 'Hide' : 'Show'}
-            </button>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-semibold mb-1">Current Password</label>
-              <input
-                type={showPasswords ? 'text' : 'password'}
-                required
-                autoComplete="current-password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold mb-1">New Password</label>
-              <input
-                type={showPasswords ? 'text' : 'password'}
-                required
-                minLength={8}
-                autoComplete="new-password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Min. 8 chars"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold mb-1">Confirm New Password</label>
-              <input
-                type={showPasswords ? 'text' : 'password'}
-                required
-                minLength={8}
-                autoComplete="new-password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <button
-              type="submit"
-              disabled={pwBusy || !cloudReady}
-              className="px-4 py-2 rounded-xl bg-violet-600 text-white text-sm font-semibold hover:bg-violet-700 cursor-pointer disabled:opacity-60"
-            >
-              {pwBusy ? 'Updating…' : 'Update Password'}
-            </button>
-            {onLogout && (
-              <button
-                type="button"
-                onClick={onLogout}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-200 text-sm font-semibold hover:bg-rose-100 dark:hover:bg-rose-900/50 cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" /> Sign Out
-              </button>
-            )}
-          </div>
-        </form>
-
         <div className="lg:col-span-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
           <div>
             <h3 className="text-base font-bold">Data Export &amp; Backup</h3>
-            <p className="text-xs text-slate-500 mt-1">Download all 18 MongoDB collections scoped to your account as a JSON backup.</p>
+            <p className="text-xs text-slate-500 mt-1">Download all 18 MongoDB collections as a portable JSON backup file.</p>
           </div>
           <button
             onClick={exportData}

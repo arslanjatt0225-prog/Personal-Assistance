@@ -9,7 +9,9 @@ function buildAllowedOrigins(): Set<string> {
     'http://localhost:3000',
     'http://localhost:5173',
     'http://127.0.0.1:3000',
+    'https://merareminder.netlify.app',
     'https://mera-reminder-765fa2.netlify.app',
+    'https://earnest-crostata-5285ad.netlify.app',
   ];
   const extra = (process.env.CORS_ORIGIN || '')
     .split(',')

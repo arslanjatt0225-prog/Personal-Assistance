@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
-import { getOwnerKey } from '../middleware/accessControl.ts';
+import mongoose from 'mongoose';
+import { clearOwnerContextCache, getOwnerKey } from '../middleware/accessControl.ts';
 import {
   ChallengeEntryModel,
   ChallengeModel,
@@ -343,7 +344,7 @@ export async function globalSearch(req: Request, res: Response) {
 export async function getSettings(req: Request, res: Response) {
   const ownerKey = getOwnerKey(req);
   const doc = await getOrCreateUserSettings(ownerKey, req.user?.name, req.user?.email);
-  const userDoc = await UserModel.findById(ownerKey);
+  const userDoc = mongoose.isValidObjectId(ownerKey) ? await UserModel.findById(ownerKey) : null;
   const obj = doc.toJSON() as Record<string, unknown>;
   const uObj = userDoc ? (userDoc.toJSON() as Record<string, unknown>) : {};
 
@@ -397,9 +398,10 @@ export async function updateSettings(req: Request, res: Response) {
   if (patch.phone !== undefined) userPatch.phone = patch.phone;
   if (patch.bio !== undefined) userPatch.bio = patch.bio;
   if (patch.avatarUrl !== undefined) userPatch.avatarUrl = patch.avatarUrl;
-  if (Object.keys(userPatch).length > 0) {
+  if (Object.keys(userPatch).length > 0 && mongoose.isValidObjectId(ownerKey)) {
     await UserModel.updateOne({ _id: ownerKey }, { $set: userPatch });
   }
+  clearOwnerContextCache();
 
   await getSettings(req, res);
 }

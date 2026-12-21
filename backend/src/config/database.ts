@@ -12,6 +12,39 @@ export interface DatabaseStatus {
 
 let lastError: string | undefined;
 let connectPromise: Promise<boolean> | null = null;
+let listenersAttached = false;
+
+function sanitizeErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Failed to connect to MongoDB Atlas.');
+  // Never leak connection strings, credentials, or URIs in logs or /api/health
+  return raw
+    .replace(/mongodb(\+srv)?:\/\/\S+/gi, 'mongodb://[redacted]')
+    .slice(0, 220);
+}
+
+function attachConnectionListeners(): void {
+  if (listenersAttached) return;
+  listenersAttached = true;
+
+  mongoose.connection.on('connected', () => {
+    lastError = undefined;
+    console.log(`[MongoDB] Connected to database "${mongoose.connection.name || 'default'}"`);
+  });
+
+  mongoose.connection.on('reconnected', () => {
+    lastError = undefined;
+    console.log(`[MongoDB] Reconnected to database "${mongoose.connection.name || 'default'}"`);
+  });
+
+  mongoose.connection.on('disconnected', () => {
+    console.warn('[MongoDB] Connection lost / disconnected.');
+  });
+
+  mongoose.connection.on('error', (err) => {
+    lastError = sanitizeErrorMessage(err);
+    console.error('[MongoDB] Runtime error:', lastError);
+  });
+}
 
 export function isMongoConfigured(): boolean {
   return Boolean(process.env.MONGODB_URI?.trim());
@@ -66,6 +99,8 @@ export async function connectMongoDB(): Promise<boolean> {
     return false;
   }
 
+  attachConnectionListeners();
+
   if (mongoose.connection.readyState === 1) {
     return true;
   }
@@ -86,10 +121,9 @@ export async function connectMongoDB(): Promise<boolean> {
         maxPoolSize: 10,
       });
       lastError = undefined;
-      console.log(`[MongoDB] Connected to database "${mongoose.connection.name || 'default'}"`);
       return true;
     } catch (err) {
-      lastError = err instanceof Error ? err.message : 'Failed to connect to MongoDB Atlas.';
+      lastError = sanitizeErrorMessage(err);
       console.error('[MongoDB] Connection error:', lastError);
       return false;
     } finally {
