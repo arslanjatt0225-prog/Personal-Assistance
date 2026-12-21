@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Plus, Target, Trash2, XCircle } from 'lucide-react';
-import { localTodayIso } from '../lib/api.ts';
-import { formatReadableFirebaseError } from '../lib/firebaseErrors.ts';
+import { formatApiError, localTodayIso } from '../lib/api.ts';
 import type { DailyTargetItem } from '../lib/types.ts';
 import { createTarget, deleteTarget, listTargets, logTargetProgress } from '../services/targetService.ts';
 
@@ -35,7 +34,7 @@ export function DailyTargetsView({ uid, timezone, onDataChanged }: DailyTargetsV
       setTargets(res.items);
       setReport(res.report);
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     } finally {
       setLoading(false);
     }
@@ -56,7 +55,7 @@ export function DailyTargetsView({ uid, timezone, onDataChanged }: DailyTargetsV
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -69,7 +68,7 @@ export function DailyTargetsView({ uid, timezone, onDataChanged }: DailyTargetsV
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -79,7 +78,7 @@ export function DailyTargetsView({ uid, timezone, onDataChanged }: DailyTargetsV
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 

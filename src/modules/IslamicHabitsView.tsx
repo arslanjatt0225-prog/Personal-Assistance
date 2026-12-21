@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Circle, Flame, MoonStar, Plus, Trash2 } from 'lucide-react';
-import { localTodayIso } from '../lib/api.ts';
-import { formatReadableFirebaseError } from '../lib/firebaseErrors.ts';
+import { formatApiError, localTodayIso } from '../lib/api.ts';
 import type { HabitItem } from '../lib/types.ts';
 import { createHabit, deleteHabit as deleteHabitDoc, listHabitsAndEntries, logHabitEntry } from '../services/habitService.ts';
 
@@ -32,12 +31,12 @@ export function IslamicHabitsView({ uid, timezone, onDataChanged }: IslamicHabit
         prayersCompleted: res.summary.prayersCompleted,
         prayersTotal: res.summary.prayersTotal,
         prayerPercent: res.summary.prayersTotal > 0 ? Math.round((res.summary.prayersCompleted / res.summary.prayersTotal) * 100) : 0,
-        totalCompletedToday: res.summary.completed,
-        totalHabits: res.summary.total,
-        monthlyTotal: res.summary.monthlyTotal,
+        totalCompletedToday: res.summary.completedHabits,
+        totalHabits: res.summary.totalHabits,
+        monthlyTotal: res.items.reduce((sum, h) => sum + Number(h.monthCompleted || 0), 0),
       });
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     } finally {
       setLoading(false);
     }
@@ -53,7 +52,7 @@ export function IslamicHabitsView({ uid, timezone, onDataChanged }: IslamicHabit
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -66,7 +65,7 @@ export function IslamicHabitsView({ uid, timezone, onDataChanged }: IslamicHabit
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -76,7 +75,7 @@ export function IslamicHabitsView({ uid, timezone, onDataChanged }: IslamicHabit
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 

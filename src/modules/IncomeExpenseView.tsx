@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Banknote, Plus, Trash2 } from 'lucide-react';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
-import { formatCurrency, localTodayIso } from '../lib/api.ts';
-import { formatReadableFirebaseError } from '../lib/firebaseErrors.ts';
+import { formatApiError, formatCurrency, localTodayIso } from '../lib/api.ts';
 import type { FinanceTxItem } from '../lib/types.ts';
 import { createFinanceEntry, deleteFinanceEntry, listFinanceEntries } from '../services/moneyService.ts';
 import { addCustomCategory } from '../services/settingsService.ts';
@@ -59,7 +58,7 @@ export function IncomeExpenseView({
         })),
       });
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -89,7 +88,7 @@ export function IncomeExpenseView({
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -100,7 +99,7 @@ export function IncomeExpenseView({
       setNewCategory('');
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -110,7 +109,7 @@ export function IncomeExpenseView({
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 

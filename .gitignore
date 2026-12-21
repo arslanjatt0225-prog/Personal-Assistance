@@ -5,7 +5,9 @@ coverage/
 .DS_Store
 *.log
 .env*
+*.env
 !.env.example
+!backend/.env.example
 dist-server/
 *firebase-adminsdk*.json
 *serviceAccount*.json

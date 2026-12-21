@@ -1,82 +1,65 @@
-/**
- * Push Notification Service Worker Extension for Mera Reminder
- * Handles Web Push & FCM background messages, respects OS sound/vibration settings,
- * and opens the relevant module on notification click.
- */
-self.addEventListener('push', (event) => {
+// Standard Web Push handler loaded by the Mera Reminder PWA service worker.
+// Contains zero secrets and zero third-party SDK dependencies.
+
+self.addEventListener('push', function (event) {
   let payload = {
     title: 'Mera Reminder',
     body: 'You have a scheduled reminder.',
-    icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
     url: '/',
-    tag: 'mera-reminder-default',
-    vibrate: [200, 100, 200],
-    silent: false,
+    tag: 'mera-reminder',
+    requireInteraction: false,
+    vibrate: [180, 90, 180],
   };
 
-  if (event.data) {
-    try {
-      const data = event.data.json();
-      payload = {
-        ...payload,
-        ...(data.notification || data),
-        url: data.data?.url || data.url || '/',
-        tag: data.data?.idempotencyKey || data.tag || payload.tag,
-        silent: data.silent === true,
-        vibrate: data.vibrate === false ? undefined : [200, 100, 200],
-      };
-    } catch {
+  try {
+    if (event.data) {
+      const parsed = event.data.json();
+      payload = { ...payload, ...parsed };
+    }
+  } catch {
+    if (event.data) {
       payload.body = event.data.text();
     }
   }
 
-  event.waitUntil(
-    self.registration.showNotification(payload.title, {
-      body: payload.body,
-      icon: payload.icon,
-      badge: payload.badge,
-      tag: payload.tag,
-      renotify: true,
-      silent: payload.silent,
-      vibrate: payload.vibrate,
-      data: { url: payload.url, notificationId: payload.notificationId },
-      actions: [
-        { action: 'open', title: 'Open' },
-        { action: 'snooze', title: 'Snooze 10m' },
-      ],
-    })
-  );
+  const options = {
+    body: payload.body,
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    tag: payload.tag || 'mera-reminder',
+    data: { url: sanitizePushUrl(payload.url) },
+    vibrate: payload.vibrate,
+    requireInteraction: Boolean(payload.requireInteraction),
+  };
+
+  event.waitUntil(self.registration.showNotification(payload.title || 'Mera Reminder', options));
 });
 
-self.addEventListener('notificationclick', (event) => {
+self.addEventListener('notificationclick', function (event) {
   event.notification.close();
-  const targetUrl = event.notification.data?.url || '/';
-  const notificationId = event.notification.data?.notificationId;
-
-  if (event.action === 'snooze' && notificationId) {
-    event.waitUntil(
-      fetch(`/api/notifications/${notificationId}/snooze`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ minutes: 10 }),
-      }).catch(() => undefined)
-    );
-    return;
-  }
+  const targetUrl = sanitizePushUrl(event.notification?.data?.url);
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (clientList) {
       for (const client of clientList) {
         if ('focus' in client) {
           client.focus();
-          client.postMessage({ type: 'NOTIFICATION_OPENED', url: targetUrl, notificationId });
-          return;
+          if ('navigate' in client && targetUrl !== '/') {
+            return client.navigate(targetUrl);
+          }
+          return client;
         }
       }
       if (self.clients.openWindow) {
         return self.clients.openWindow(targetUrl);
       }
+      return undefined;
     })
   );
 });
+
+function sanitizePushUrl(raw) {
+  if (typeof raw !== 'string' || !raw.startsWith('/')) return '/';
+  if (raw.startsWith('//')) return '/';
+  return raw;
+}

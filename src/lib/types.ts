@@ -289,6 +289,7 @@ export interface DashboardData {
     totalTarget: number;
     goalCount: number;
   };
+  upcomingReminders?: ReminderItem[];
   productivitySeries: Array<{ date: string; label: string; completed: number; total: number; rate: number }>;
   notifications: NotificationRecordItem[];
   unreadNotificationCount: number;

@@ -1,12 +1,4 @@
-import { logEvent } from 'firebase/analytics';
-import { getAnalyticsInstance } from '../lib/firebase.ts';
-
-export async function trackEvent(name: string, params?: Record<string, string | number | boolean>) {
-  try {
-    const analytics = await getAnalyticsInstance();
-    if (!analytics) return;
-    logEvent(analytics, name, params);
-  } catch {
-    // Analytics must never interrupt user workflows
-  }
+// Lightweight no-op event logger (replaces removed third-party analytics SDK).
+export async function trackEvent(_name: string, _params?: Record<string, string | number | boolean>) {
+  // Intentionally no external tracking to keep personal data strictly private.
 }

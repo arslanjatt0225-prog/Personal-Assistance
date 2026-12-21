@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import {
   Banknote,
   BarChart3,
@@ -6,7 +7,10 @@ import {
   BellRing,
   CalendarDays,
   Crown,
+  Database,
   Home,
+  Loader2,
+  LogOut,
   Menu,
   Moon,
   MoonStar,
@@ -15,33 +19,34 @@ import {
   Search,
   Settings,
   Share2,
-  ShieldCheck,
   Sun,
   Target,
   Trophy,
   Wallet,
   X,
 } from 'lucide-react';
-import { localTodayIso } from './lib/api.ts';
-import { auth, firebaseProjectId } from './lib/firebase.ts';
-import { formatReadableFirebaseError } from './lib/firebaseErrors.ts';
-import type { DashboardData, NavModule, PublicUser, ThemeMode, UserSettings } from './lib/types.ts';
 import {
-  OWNER_EMAIL,
-  buildFallbackUserDocuments,
-  buildOwnerShell,
-  ensureUserDocuments,
-  exchangeOwnerUnlockHash,
-  isAuthorizedOwner,
-  subscribeToAuth,
-} from './services/authService.ts';
+  checkBackendHealth,
+  formatApiError,
+  localTodayIso,
+  reconnectBackendDatabase,
+  setUnauthorizedHandler,
+  type BackendHealthStatus,
+} from './lib/api.ts';
+import {
+  DEFAULT_EXPENSE_CATEGORIES,
+  DEFAULT_INCOME_CATEGORIES,
+  DEFAULT_TASK_CATEGORIES,
+} from './lib/helpers.ts';
+import type { DashboardData, NavModule, PublicUser, ThemeMode, UserSettings } from './lib/types.ts';
+import { fetchCurrentSession, logoutAccount } from './services/authService.ts';
 import { globalSearch, loadDashboardData } from './services/dashboardService.ts';
-import { DEFAULT_EXPENSE_CATEGORIES, DEFAULT_INCOME_CATEGORIES, DEFAULT_TASK_CATEGORIES } from './services/firestoreHelpers.ts';
 import { logHabitEntry } from './services/habitService.ts';
-import { subscribeForegroundMessages } from './services/notificationService.ts';
 import { getUserSettingsWithCategories, updateUserSettingsDoc } from './services/settingsService.ts';
-import { subscribeTasks, updateTask } from './services/taskService.ts';
+import { updateTask } from './services/taskService.ts';
+import { ModalSheet, PageTransition } from './components/MotionPrimitives.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { AuthView, type AuthMode } from './modules/AuthView.tsx';
 import { DashboardView } from './modules/DashboardView.tsx';
 import { DailyPlannerView } from './modules/DailyPlannerView.tsx';
 import { DailyTargetsView } from './modules/DailyTargetsView.tsx';
@@ -55,6 +60,32 @@ import { RemindersView } from './modules/RemindersView.tsx';
 import { ReportsView } from './modules/ReportsView.tsx';
 import { NotificationsView } from './modules/NotificationsView.tsx';
 import { SettingsView } from './modules/SettingsView.tsx';
+
+function readAuthRouteFromUrl(): { mode: AuthMode; token: string } {
+  const path = window.location.pathname.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  if (path === '/signup' || path === '/register') return { mode: 'signup', token: '' };
+  if (path === '/forgot-password') return { mode: 'forgot', token: '' };
+  if (path === '/reset-password') return { mode: 'reset', token: params.get('token') || '' };
+  return { mode: 'login', token: '' };
+}
+
+function pathForAuthMode(mode: AuthMode, token?: string): string {
+  if (mode === 'signup') return '/signup';
+  if (mode === 'forgot') return '/forgot-password';
+  if (mode === 'reset') return token ? `/reset-password?token=${encodeURIComponent(token)}` : '/reset-password';
+  return '/login';
+}
+
+const DEFAULT_SETTINGS: UserSettings = {
+  userId: '',
+  theme: 'light',
+  timezone: 'Asia/Karachi',
+  dateFormat: 'MMM D, YYYY',
+  timeFormat: '12h',
+  currency: 'Rs.',
+  updatedAt: new Date().toISOString(),
+};
 
 const NAV_ITEMS: Array<{ id: NavModule; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'dashboard', label: 'Dashboard', shortLabel: 'Home', icon: Home },
@@ -141,6 +172,7 @@ function createEmptyDashboard(timezone: string, currency: string): DashboardData
       totalTarget: 0,
       goalCount: 0,
     },
+    upcomingReminders: [],
     productivitySeries: [],
     notifications: [],
     unreadNotificationCount: 0,
@@ -148,20 +180,23 @@ function createEmptyDashboard(timezone: string, currency: string): DashboardData
 }
 
 export default function App() {
-  const initialShell = useMemo(() => buildOwnerShell(), []);
-  const [ownerActive, setOwnerActive] = useState(false);
+  const [authUser, setAuthUser] = useState<PublicUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
-  const [retryBusy, setRetryBusy] = useState(false);
-  const [user, setUser] = useState<PublicUser>(initialShell.profile);
-  const [settings, setSettings] = useState<UserSettings>(initialShell.settings);
+  const [authMode, setAuthMode] = useState<AuthMode>(() => readAuthRouteFromUrl().mode);
+  const [resetToken, setResetToken] = useState<string>(() => readAuthRouteFromUrl().token);
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [activeModule, setActiveModule] = useState<NavModule>('dashboard');
   const [dashboard, setDashboard] = useState<DashboardData>(() =>
-    createEmptyDashboard(initialShell.settings.timezone, initialShell.settings.currency)
+    createEmptyDashboard(DEFAULT_SETTINGS.timezone, DEFAULT_SETTINGS.currency)
   );
   const [dashboardLoading, setDashboardLoading] = useState(false);
-  const [firestoreBlocked, setFirestoreBlocked] = useState(false);
+
+  const [health, setHealth] = useState<BackendHealthStatus | null>(null);
+  const [healthChecked, setHealthChecked] = useState(false);
+  const [retryBusy, setRetryBusy] = useState(false);
   const [appError, setAppError] = useState('');
-  const [fcmToast, setFcmToast] = useState<{ title: string; body: string } | null>(null);
 
   const [themeMode, setThemeMode] = useState<ThemeMode>('light');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -177,615 +212,759 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<Awaited<ReturnType<typeof globalSearch>> | null>(null);
 
-  // Silent owner session bootstrap & persisted Firebase Auth listener (Dashboard always renders immediately)
+  const tz = settings.timezone || 'Asia/Karachi';
+  const currency = settings.currency || 'Rs.';
+
+  // Sync light/dark theme class on <html>
   useEffect(() => {
-    let active = true;
-
-    exchangeOwnerUnlockHash()
-      .then((res) => {
-        if (!active) return;
-        if (res.attempted && !res.ok && res.error) {
-          setAppError(`Owner session link could not be verified: ${res.error}`);
-        }
-      })
-      .catch(() => undefined);
-
-    const unsubscribe = subscribeToAuth(async (fbUser) => {
-      if (!active) return;
-
-      if (!isAuthorizedOwner(fbUser)) {
-        // Stay directly on Dashboard with zero unauthorized Firestore reads
-        const shell = buildOwnerShell();
-        setOwnerActive(false);
-        setFirestoreBlocked(false);
-        setUser(shell.profile);
-        setSettings(shell.settings);
-        setDashboard(createEmptyDashboard(shell.settings.timezone, shell.settings.currency));
-        setAuthChecked(true);
-        return;
-      }
-
-      try {
-        const ensured = await ensureUserDocuments(fbUser);
-        if (!active) return;
-        setUser(ensured.profile);
-        setSettings(ensured.settings);
-        setThemeMode(ensured.settings.theme || 'light');
-        setOwnerActive(true);
-        setFirestoreBlocked(false);
-        setAppError('');
-      } catch (err) {
-        if (!active) return;
-        const fallback = buildFallbackUserDocuments(fbUser);
-        setUser(fallback.profile);
-        setSettings(fallback.settings);
-        setOwnerActive(true);
-        setFirestoreBlocked(true);
-        setAppError(formatReadableFirebaseError(err));
-      } finally {
-        if (active) setAuthChecked(true);
-      }
-    });
-
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, []);
-
-  // Foreground FCM push listener
-  useEffect(() => {
-    let cleanup = () => {};
-    let active = true;
-    subscribeForegroundMessages((payload) => {
-      if (!active) return;
-      setFcmToast({ title: payload.title, body: payload.body });
-      setTimeout(() => setFcmToast(null), 6000);
-    }).then((unsub) => {
-      cleanup = unsub;
-    }).catch(() => undefined);
-
-    return () => {
-      active = false;
-      cleanup();
-    };
-  }, []);
-
-  // Apply light/dark/system theme class on documentElement
-  const isDark = useMemo(() => {
-    if (themeMode === 'dark') return true;
-    if (themeMode === 'light') return false;
-    return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const root = document.documentElement;
+    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const isDark = themeMode === 'dark' || (themeMode === 'system' && prefersDark);
+    root.classList.toggle('dark', isDark);
   }, [themeMode]);
 
+  // Listen to browser back/forward for auth URLs
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', isDark);
-  }, [isDark]);
-
-  // Keyboard shortcut Cmd/Ctrl+K for global search
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setSearchOpen((v) => !v);
-      }
-      if (e.key === 'Escape') {
-        setSearchOpen(false);
-        setMobileMenuOpen(false);
-      }
+    const onPop = () => {
+      const next = readAuthRouteFromUrl();
+      setAuthMode(next.mode);
+      setResetToken(next.token);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  const dbConnected = Boolean(health?.database?.connected);
+  const cloudReady = dbConnected && Boolean(authUser);
+
+  const clearClientSession = useCallback(() => {
+    setAuthUser(null);
+    setSettings(DEFAULT_SETTINGS);
+    setDashboard(createEmptyDashboard(DEFAULT_SETTINGS.timezone, DEFAULT_SETTINGS.currency));
+    setSearchResults(null);
+    setSearchQuery('');
+    setSearchOpen(false);
+    setActiveModule('dashboard');
+    setAppError('');
+    setMobileMenuOpen(false);
+  }, []);
+
+  const bootstrapConnection = useCallback(async () => {
+    setAppError('');
+    try {
+      const h = await checkBackendHealth();
+      setHealth(h);
+      if (h.database.connected) {
+        try {
+          const session = await fetchCurrentSession();
+          setAuthUser(session.user);
+        } catch {
+          setAuthUser(null);
+        }
+      } else {
+        setAuthUser(null);
+      }
+    } catch (err) {
+      setHealth(null);
+      setAuthUser(null);
+      setAppError(formatApiError(err));
+    } finally {
+      setHealthChecked(true);
+      setAuthChecked(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      clearClientSession();
+      setAuthMode('login');
+      if (window.location.pathname !== '/login') {
+        window.history.replaceState(null, '', '/login');
+      }
+    });
+    void bootstrapConnection();
+  }, [bootstrapConnection, clearClientSession]);
+
   const loadDashboardAndMeta = useCallback(async () => {
-    if (!ownerActive || firestoreBlocked || !auth.currentUser?.emailVerified) return;
+    if (!cloudReady || !authUser) return;
     setDashboardLoading(true);
     try {
-      const settRes = await getUserSettingsWithCategories(user.id);
-      const tz = settRes.settings.timezone || 'Asia/Karachi';
-      const today = localTodayIso(tz);
-      const dash = await loadDashboardData(user.id, today, tz, settRes.settings.currency || 'Rs.');
-      setSettings(settRes.settings);
-      setCategories(settRes.categories);
+      const [dash, cfg] = await Promise.all([
+        loadDashboardData(authUser.id, localTodayIso(tz)),
+        getUserSettingsWithCategories(authUser.id),
+      ]);
       setDashboard(dash);
+      setAuthUser(cfg.profile);
+      setSettings(cfg.settings);
+      setThemeMode(cfg.settings.theme || 'light');
+      setCategories(cfg.categories);
       setAppError('');
     } catch (err) {
-      setAppError(formatReadableFirebaseError(err));
+      setAppError(formatApiError(err));
     } finally {
       setDashboardLoading(false);
     }
-  }, [ownerActive, user.id, firestoreBlocked]);
+  }, [cloudReady, authUser?.id, tz]);
 
-  // Initial load + live Firestore real-time task subscription (only when verified owner session & Firestore reachable)
   useEffect(() => {
-    if (!ownerActive || firestoreBlocked || !auth.currentUser?.emailVerified) return;
-    loadDashboardAndMeta();
-    const unsubTasks = subscribeTasks(user.id, () => {
-      loadDashboardAndMeta();
-    });
-    return () => unsubTasks();
-  }, [ownerActive, user.id, firestoreBlocked, loadDashboardAndMeta]);
+    if (cloudReady) {
+      void loadDashboardAndMeta();
+    }
+  }, [cloudReady, loadDashboardAndMeta]);
 
-  // Search query debounced effect
+  // Global search debounced
   useEffect(() => {
-    if (!searchOpen || !ownerActive || firestoreBlocked || !searchQuery.trim()) {
+    if (!searchOpen || !cloudReady || !authUser || !searchQuery.trim()) {
       setSearchResults(null);
       return;
     }
     const timer = setTimeout(() => {
-      globalSearch(user.id, searchQuery.trim())
+      globalSearch(authUser.id, searchQuery)
         .then(setSearchResults)
-        .catch(() => undefined);
+        .catch(() => setSearchResults(null));
     }, 220);
     return () => clearTimeout(timer);
-  }, [searchQuery, searchOpen, ownerActive, firestoreBlocked, user.id]);
+  }, [searchOpen, searchQuery, cloudReady, authUser]);
 
-  const handleToggleTheme = async () => {
-    const next: ThemeMode = isDark ? 'light' : 'dark';
-    setThemeMode(next);
-    if (ownerActive && !firestoreBlocked) {
-      try {
-        const updated = await updateUserSettingsDoc({ theme: next });
-        setSettings(updated);
-      } catch {
-        // Keep UI responsive
-      }
-    }
-  };
-
-  const handleRetryFirestore = async () => {
-    if (!isAuthorizedOwner(auth.currentUser)) return;
+  const handleRetryConnection = async () => {
     setRetryBusy(true);
     setAppError('');
     try {
-      await auth.currentUser.reload();
-      await auth.currentUser.getIdToken(true);
-      const ensured = await ensureUserDocuments(auth.currentUser);
-      setUser(ensured.profile);
-      setSettings(ensured.settings);
-      setThemeMode(ensured.settings.theme || 'light');
-      setOwnerActive(true);
-      setFirestoreBlocked(false);
+      const h = await reconnectBackendDatabase();
+      setHealth(h);
+      if (h.database.connected) {
+        try {
+          const session = await fetchCurrentSession();
+          setAuthUser(session.user);
+        } catch {
+          setAuthUser(null);
+        }
+      }
     } catch (err) {
-      setFirestoreBlocked(true);
-      setAppError(formatReadableFirebaseError(err));
+      setAppError(formatApiError(err));
     } finally {
       setRetryBusy(false);
     }
   };
 
-  const handleQuickToggleHabit = async (habitId: string, completed: boolean) => {
-    if (!ownerActive || firestoreBlocked) {
-      setAppError('Cloud sync is not active on this browser yet. Open your owner unlock link to save changes.');
-      return;
+  const handleAuthModeChange = (mode: AuthMode, token?: string) => {
+    setAuthMode(mode);
+    setResetToken(token || '');
+    const target = pathForAuthMode(mode, token);
+    if (`${window.location.pathname}${window.location.search}` !== target) {
+      window.history.pushState(null, '', target);
     }
-    const tz = settings.timezone || 'Asia/Karachi';
-    await logHabitEntry(habitId, localTodayIso(tz), completed);
+  };
+
+  const handleAuthenticated = (loggedInUser: PublicUser) => {
+    setAuthUser(loggedInUser);
+    setActiveModule('dashboard');
+    setAppError('');
+    const currentPath = window.location.pathname.toLowerCase();
+    if (['/login', '/signup', '/register', '/forgot-password', '/reset-password'].includes(currentPath)) {
+      window.history.replaceState(null, '', '/');
+    }
+  };
+
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    try {
+      await logoutAccount();
+    } catch {
+      // Always clear local view even if server session already expired
+    } finally {
+      setLoggingOut(false);
+      clearClientSession();
+      setAuthMode('login');
+      window.history.replaceState(null, '', '/login');
+    }
+  };
+
+  const handleToggleTheme = async () => {
+    const next: ThemeMode = themeMode === 'dark' ? 'light' : 'dark';
+    setThemeMode(next);
+    setSettings((prev) => ({ ...prev, theme: next }));
+    if (cloudReady) {
+      await updateUserSettingsDoc({ theme: next }).catch(() => undefined);
+    }
+  };
+
+  const handleQuickToggleHabit = async (habitId: string, completed: boolean) => {
+    if (!cloudReady) return;
+    await logHabitEntry(habitId, dashboard.today || localTodayIso(tz), completed);
     await loadDashboardAndMeta();
   };
 
   const handleQuickToggleTask = async (taskId: string, completed: boolean) => {
-    if (!ownerActive || firestoreBlocked) {
-      setAppError('Cloud sync is not active on this browser yet. Open your owner unlock link to save changes.');
-      return;
-    }
+    if (!cloudReady) return;
     await updateTask(taskId, { status: completed ? 'completed' : 'pending' });
     await loadDashboardAndMeta();
   };
 
-
-
   const activeNavObj = NAV_ITEMS.find((n) => n.id === activeModule) || NAV_ITEMS[0];
-  const tz = settings.timezone || 'Asia/Karachi';
-  const currency = settings.currency || 'Rs.';
 
-  return (
-    <div className="min-h-screen flex bg-[#eef2fc] dark:bg-[#0b0f1f] text-slate-900 dark:text-slate-100">
-      {/* Desktop Left Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 xl:w-68 bg-gradient-to-b from-[#13173a] via-[#101330] to-[#0b0e26] text-white shrink-0 sticky top-0 h-screen border-r border-white/10">
-        <div className="p-5 flex items-center gap-3">
-          <img src="/icon.svg" alt="Mera Reminder" className="w-10 h-10 rounded-xl shadow-md shrink-0" />
-          <div className="min-w-0">
-            <div className="text-lg font-extrabold tracking-tight leading-none text-amber-300">Mera Reminder</div>
-            <div className="text-[11px] text-indigo-200/80 mt-1">Plan • Track • Achieve</div>
+  // Initial session check splash
+  if (!authChecked) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div className="min-h-screen bg-[#0b0e26] text-white flex flex-col items-center justify-center gap-4 p-6">
+          <img src="/icon.svg" alt="Mera Reminder" className="w-14 h-14 rounded-2xl shadow-xl shadow-violet-900/40" />
+          <div className="flex items-center gap-2 text-sm text-indigo-200 font-medium">
+            <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
+            Loading your workspace…
           </div>
         </div>
+      </MotionConfig>
+    );
+  }
 
-        <nav className="flex-1 overflow-y-auto px-3 space-y-1 pb-4">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeModule === item.id;
+  // Protected route gate: show Login / Signup / Forgot / Reset when signed out
+  if (!authUser) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <AuthView
+          initialMode={authMode}
+          resetToken={resetToken}
+          dbConnected={dbConnected}
+          dbConfigured={Boolean(health?.database?.configured)}
+          onModeChange={handleAuthModeChange}
+          onAuthenticated={handleAuthenticated}
+          onRetryConnection={handleRetryConnection}
+          retryBusy={retryBusy}
+        />
+        <OfflineIndicator />
+      </MotionConfig>
+    );
+  }
+
+  const user = authUser;
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen bg-[#f4f6fb] dark:bg-[#0c1026] text-slate-900 dark:text-slate-100 flex">
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:flex w-64 shrink-0 flex-col bg-gradient-to-b from-[#13173a] to-[#0b0e26] text-white sticky top-0 h-screen border-r border-white/10">
+          <div className="p-5 flex items-center gap-3 border-b border-white/10">
+            <img src="/icon.svg" alt="Mera Reminder" className="w-10 h-10 rounded-xl shadow-md shrink-0" />
+            <div className="min-w-0">
+              <div className="text-base font-extrabold text-amber-300 tracking-tight truncate">Mera Reminder</div>
+              <div className="text-[11px] text-indigo-200/80">Plan • Track • Achieve</div>
+            </div>
+          </div>
+
+          <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeModule === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setActiveModule(item.id)}
+                  className={`relative w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer whitespace-nowrap ${
+                    active ? 'text-white' : 'text-indigo-100/80 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {active && (
+                    <motion.div
+                      layoutId="sidebar-active"
+                      className="absolute inset-0 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 shadow-md shadow-violet-900/40"
+                      transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+                    />
+                  )}
+                  <Icon className="w-4 h-4 relative z-10 shrink-0" />
+                  <span className="relative z-10 truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="p-4 border-t border-white/10 space-y-3">
+            <PWAInstallButton compact />
+            <div className="flex items-center justify-between gap-2 px-1">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-full bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
+                  <Crown className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white truncate">{user.name}</div>
+                  <div className="text-[10px] text-indigo-200/70 truncate">{user.email}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleLogout}
+                disabled={loggingOut}
+                title="Sign out"
+                aria-label="Sign out"
+                className="p-2 rounded-lg text-indigo-200/80 hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Workspace */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          {/* Top Header */}
+          <header className="sticky top-0 z-30 h-16 bg-white/85 dark:bg-[#111533]/85 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                onClick={() => setMobileMenuOpen(true)}
+                className="lg:hidden p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                aria-label="Open menu"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <div className="min-w-0">
+                <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
+                  {activeModule === 'dashboard' ? `${greetingForNow(tz)}, ${user.name.split(' ')[0]}` : activeNavObj.label}
+                </h1>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:block truncate">
+                  {formattedDateBanner(tz)} · {dbConnected ? 'MongoDB Connected' : 'Setup Needed'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => setSearchOpen(true)}
+                className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Search className="w-4 h-4" />
+                <span className="hidden sm:inline">Search</span>
+              </button>
+              <button
+                onClick={() => setActiveModule('notifications')}
+                className="relative p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
+                aria-label="Notifications"
+              >
+                <Bell className="w-4 h-4" />
+                {dashboard.unreadNotificationCount > 0 && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500" />
+                )}
+              </button>
+              <button
+                onClick={handleToggleTheme}
+                className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
+                aria-label="Toggle theme"
+              >
+                {themeMode === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-600" />}
+              </button>
+            </div>
+          </header>
+
+          {/* Content Container */}
+          <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 pb-24 lg:pb-8 space-y-5">
+            {/* Honest Backend Connection Banner */}
+            {healthChecked && !dbConnected && (
+              <motion.div
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+                  <Database className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <div>
+                    {health?.database?.configured ? (
+                      <>
+                        <strong>MongoDB Atlas connection blocked.</strong> Your <code className="font-mono font-semibold">MONGODB_URI</code> is loaded, so add <code className="font-mono font-semibold">0.0.0.0/0</code> under Atlas <strong>Network Access</strong> and click Retry.
+                      </>
+                    ) : (
+                      <>
+                        <strong>MongoDB Atlas not connected yet.</strong> Add <code className="font-mono font-semibold">MONGODB_URI</code> to your backend environment to sync your personal records.
+                      </>
+                    )}
+                  </div>
+                </div>
+                <button
+                  onClick={handleRetryConnection}
+                  disabled={retryBusy}
+                  className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {retryBusy ? 'Checking…' : 'Retry Connection'}
+                </button>
+              </motion.div>
+            )}
+
+            {appError && (
+              <div className="rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-4 py-3 text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-3">
+                <span>{appError}</span>
+                <button onClick={() => setAppError('')} className="p-1 hover:bg-rose-100 dark:hover:bg-rose-900/50 rounded-lg cursor-pointer">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <PageTransition routeKey={activeModule}>
+              {activeModule === 'dashboard' && (
+                <DashboardView
+                  data={dashboard}
+                  loading={dashboardLoading}
+                  userName={user.name}
+                  timeFormat={settings.timeFormat}
+                  onNavigate={setActiveModule}
+                  onQuickToggleHabit={handleQuickToggleHabit}
+                  onQuickToggleTask={handleQuickToggleTask}
+                />
+              )}
+
+              {activeModule !== 'dashboard' && activeModule !== 'settings' && !cloudReady && (
+                <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 sm:p-10 text-center space-y-3 shadow-sm">
+                  <div className="w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto">
+                    <Database className="w-6 h-6" />
+                  </div>
+                  <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                    {!dbConnected ? 'Waiting for MongoDB Atlas' : 'Private Workspace Locked'}
+                  </h2>
+                  <p className="text-sm text-slate-600 dark:text-slate-300 max-w-md mx-auto">
+                    {!dbConnected
+                      ? `Configure MONGODB_URI on the backend server and retry to view and save ${activeNavObj.label}.`
+                      : `Unlock your private workspace above to access ${activeNavObj.label}.`}
+                  </p>
+                  <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      onClick={handleRetryConnection}
+                      disabled={retryBusy}
+                      className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                    >
+                      {retryBusy ? 'Checking…' : 'Retry Connection'}
+                    </button>
+                    <button
+                      onClick={() => setActiveModule('dashboard')}
+                      className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                    >
+                      Back to Dashboard
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {cloudReady && activeModule === 'planner' && (
+                <DailyPlannerView
+                  uid={user.id}
+                  timezone={tz}
+                  timeFormat={settings.timeFormat}
+                  taskCategories={categories.task}
+                  onDataChanged={loadDashboardAndMeta}
+                />
+              )}
+              {cloudReady && activeModule === 'targets' && (
+                <DailyTargetsView uid={user.id} timezone={tz} onDataChanged={loadDashboardAndMeta} />
+              )}
+              {cloudReady && activeModule === 'habits' && (
+                <IslamicHabitsView uid={user.id} timezone={tz} onDataChanged={loadDashboardAndMeta} />
+              )}
+              {cloudReady && activeModule === 'challenges' && (
+                <ChallengesView uid={user.id} timezone={tz} onDataChanged={loadDashboardAndMeta} />
+              )}
+              {cloudReady && activeModule === 'social' && <SocialMediaView uid={user.id} timezone={tz} />}
+              {cloudReady && activeModule === 'money' && (
+                <MoneyManagementView uid={user.id} timezone={tz} currency={currency} onDataChanged={loadDashboardAndMeta} />
+              )}
+              {cloudReady && activeModule === 'finance' && (
+                <IncomeExpenseView
+                  uid={user.id}
+                  timezone={tz}
+                  currency={currency}
+                  incomeCategories={categories.income}
+                  expenseCategories={categories.expense}
+                  onDataChanged={loadDashboardAndMeta}
+                />
+              )}
+              {cloudReady && activeModule === 'savings' && (
+                <SavingsTrackerView uid={user.id} timezone={tz} currency={currency} onDataChanged={loadDashboardAndMeta} />
+              )}
+              {cloudReady && activeModule === 'reminders' && (
+                <RemindersView uid={user.id} timezone={tz} timeFormat={settings.timeFormat} onDataChanged={loadDashboardAndMeta} />
+              )}
+              {cloudReady && activeModule === 'reports' && <ReportsView uid={user.id} timezone={tz} currency={currency} />}
+              {cloudReady && activeModule === 'notifications' && (
+                <NotificationsView uid={user.id} onDataChanged={loadDashboardAndMeta} />
+              )}
+              {activeModule === 'settings' && (
+                <SettingsView
+                  user={user}
+                  settings={settings}
+                  cloudReady={cloudReady}
+                  onUserUpdated={setAuthUser}
+                  onSettingsUpdated={(s) => {
+                    setSettings(s);
+                    setThemeMode(s.theme);
+                  }}
+                  onLogout={handleLogout}
+                />
+              )}
+            </PageTransition>
+          </main>
+        </div>
+
+        {/* Mobile Fixed Bottom Navigation */}
+        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 pb-safe bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center">
+          {[
+            { id: 'dashboard' as NavModule, label: 'Home', icon: Home },
+            { id: 'planner' as NavModule, label: 'Planner', icon: CalendarDays },
+            { id: 'habits' as NavModule, label: 'Habits', icon: MoonStar },
+            { id: 'money' as NavModule, label: 'Money', icon: Wallet },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeModule === tab.id;
             return (
               <button
-                key={item.id}
-                onClick={() => setActiveModule(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-md shadow-violet-700/30 font-semibold'
-                    : 'text-indigo-100/75 hover:bg-white/10 hover:text-white'
+                key={tab.id}
+                onClick={() => setActiveModule(tab.id)}
+                className={`relative flex flex-col items-center justify-center min-h-[44px] transition cursor-pointer ${
+                  active ? 'text-violet-600 dark:text-violet-400' : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
+                {active && (
+                  <motion.span
+                    layoutId="mobile-tab-active"
+                    className="absolute top-0 w-10 h-0.5 rounded-full bg-violet-600 dark:bg-violet-400"
+                    transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+                  />
+                )}
+                <Icon className="w-5 h-5" />
+                <span className="text-[10px] font-semibold mt-0.5">{tab.label}</span>
               </button>
             );
           })}
+          <button
+            onClick={() => setMobileMenuOpen(true)}
+            className="flex flex-col items-center justify-center min-h-[44px] text-slate-500 dark:text-slate-400 cursor-pointer"
+          >
+            <MoreHorizontal className="w-5 h-5" />
+            <span className="text-[10px] font-semibold mt-0.5">More</span>
+          </button>
         </nav>
 
-        <div className="p-4 space-y-3 border-t border-white/10">
-          <PWAInstallButton compact />
-
-          <div className="rounded-2xl bg-gradient-to-br from-indigo-900/90 to-violet-900/80 border border-white/10 p-3.5 text-center">
-            <Crown className="w-6 h-6 text-amber-400 mx-auto mb-1" />
-            <div className="text-xs font-bold leading-snug">Be the Best Version of Yourself</div>
-            <button
-              onClick={() => setActiveModule('challenges')}
-              className="mt-2.5 w-full rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-900 py-1.5 text-xs font-extrabold transition cursor-pointer"
+        {/* Mobile Slide-Over Drawer */}
+        <AnimatePresence>
+          {mobileMenuOpen && (
+            <motion.div
+              className="lg:hidden fixed inset-0 z-50 flex"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
             >
-              Keep Going!
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2.5 pt-1">
-            {user.avatarUrl ? (
-              <img src={user.avatarUrl} alt={user.name} referrerPolicy="no-referrer" className="w-9 h-9 rounded-full object-cover border border-white/20" />
-            ) : (
-              <div className="w-9 h-9 rounded-full bg-violet-600 flex items-center justify-center text-sm font-bold shrink-0">
-                {user.name.slice(0, 1).toUpperCase()}
-              </div>
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold truncate">{user.name}</div>
-              <div className="text-[11px] text-indigo-200/70 truncate">{user.email}</div>
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar */}
-        <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/85 dark:bg-slate-900/85 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 -ml-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              aria-label="Open menu"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <div className="min-w-0">
-              <h1 className="text-base sm:text-xl font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
-                {activeModule === 'dashboard' ? `${greetingForNow(tz)}, ${user.name.split(' ')[0]}!` : activeNavObj.label}
-              </h1>
-              <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
-                {activeModule === 'dashboard' ? `${formattedDateBanner(tz)} · Make today count.` : `Mera Reminder · ${tz}`}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              onClick={() => setSearchOpen(true)}
-              className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-medium transition cursor-pointer"
-              aria-label="Search"
-            >
-              <Search className="w-4 h-4" />
-              <span className="hidden md:inline">Search</span>
-            </button>
-
-            <button
-              onClick={handleToggleTheme}
-              className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
-              aria-label="Toggle light/dark theme"
-            >
-              {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-600" />}
-            </button>
-
-            <button
-              onClick={() => setActiveModule('notifications')}
-              className="relative p-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white transition cursor-pointer"
-              aria-label="Notifications"
-            >
-              <Bell className="w-4 h-4" />
-              {(dashboard?.unreadNotificationCount || 0) > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {dashboard?.unreadNotificationCount}
-                </span>
-              )}
-            </button>
-          </div>
-        </header>
-
-        {/* Scrollable Workspace */}
-        <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto space-y-4">
-          {authChecked && !ownerActive && (
-            <div className="rounded-2xl bg-indigo-50 dark:bg-indigo-950/35 border border-indigo-200 dark:border-indigo-800/60 px-4 py-2.5 flex items-center gap-2.5 text-xs text-indigo-900 dark:text-indigo-200">
-              <ShieldCheck className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
-              <span>
-                Private single-user workspace locked to <strong className="break-all">{OWNER_EMAIL}</strong>. Cloud data stays protected in Firebase ({firebaseProjectId}) until this device is linked via your private owner session.
-              </span>
-            </div>
-          )}
-
-          {ownerActive && firestoreBlocked && (
-            <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
-              <span>
-                Firestore rules denied reading <code className="font-mono">users/{user.id}</code> on{' '}
-                <strong>{firebaseProjectId}</strong>. Publish <code>/firestore.rules</code> in{' '}
-                <a
-                  href={`https://console.firebase.google.com/project/${firebaseProjectId}/firestore/rules`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="underline font-semibold"
-                >
-                  Firebase Console
-                </a>{' '}
-                and retry.
-              </span>
-              <button
-                onClick={handleRetryFirestore}
-                disabled={retryBusy}
-                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-semibold cursor-pointer"
+              <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm" onClick={() => setMobileMenuOpen(false)} />
+              <motion.div
+                className="relative w-72 max-w-[85vw] bg-gradient-to-b from-[#13173a] to-[#0b0e26] text-white h-full flex flex-col shadow-2xl"
+                initial={{ x: -290 }}
+                animate={{ x: 0 }}
+                exit={{ x: -290 }}
+                transition={{ type: 'spring', stiffness: 360, damping: 34 }}
               >
-                {retryBusy ? 'Retrying…' : 'Retry Connection'}
-              </button>
-            </div>
-          )}
-
-          {appError && (
-            <div className="rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-4 py-3 text-xs text-rose-800 dark:text-rose-200">
-              {appError}
-            </div>
-          )}
-
-          {activeModule === 'dashboard' && (
-            <DashboardView
-              data={dashboard}
-              loading={dashboardLoading}
-              userName={user.name}
-              timeFormat={settings.timeFormat}
-              onNavigate={setActiveModule}
-              onQuickToggleHabit={handleQuickToggleHabit}
-              onQuickToggleTask={handleQuickToggleTask}
-            />
-          )}
-          {activeModule === 'planner' && (
-            <DailyPlannerView
-              uid={user.id}
-              timezone={tz}
-              timeFormat={settings.timeFormat}
-              taskCategories={categories.task}
-              onDataChanged={loadDashboardAndMeta}
-            />
-          )}
-          {activeModule === 'targets' && <DailyTargetsView uid={user.id} timezone={tz} onDataChanged={loadDashboardAndMeta} />}
-          {activeModule === 'habits' && <IslamicHabitsView uid={user.id} timezone={tz} onDataChanged={loadDashboardAndMeta} />}
-          {activeModule === 'challenges' && <ChallengesView uid={user.id} timezone={tz} onDataChanged={loadDashboardAndMeta} />}
-          {activeModule === 'social' && <SocialMediaView uid={user.id} timezone={tz} />}
-          {activeModule === 'money' && <MoneyManagementView uid={user.id} timezone={tz} currency={currency} onDataChanged={loadDashboardAndMeta} />}
-          {activeModule === 'finance' && (
-            <IncomeExpenseView
-              uid={user.id}
-              timezone={tz}
-              currency={currency}
-              incomeCategories={categories.income}
-              expenseCategories={categories.expense}
-              onDataChanged={loadDashboardAndMeta}
-            />
-          )}
-          {activeModule === 'savings' && <SavingsTrackerView uid={user.id} timezone={tz} currency={currency} onDataChanged={loadDashboardAndMeta} />}
-          {activeModule === 'reminders' && <RemindersView uid={user.id} timezone={tz} timeFormat={settings.timeFormat} onDataChanged={loadDashboardAndMeta} />}
-          {activeModule === 'reports' && <ReportsView uid={user.id} timezone={tz} currency={currency} />}
-          {activeModule === 'notifications' && <NotificationsView uid={user.id} onDataChanged={loadDashboardAndMeta} />}
-          {activeModule === 'settings' && (
-            <SettingsView
-              user={user}
-              settings={settings}
-              onUserUpdated={setUser}
-              onSettingsUpdated={(s) => {
-                setSettings(s);
-                setThemeMode(s.theme);
-              }}
-            />
-          )}
-        </main>
-      </div>
-
-      {/* Foreground FCM Notification Toast */}
-      {fcmToast && (
-        <div className="fixed bottom-20 lg:bottom-6 right-4 z-50 max-w-sm rounded-2xl bg-slate-900 text-white border border-violet-500/40 shadow-2xl p-4 flex items-start gap-3">
-          <Bell className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-bold">{fcmToast.title}</div>
-            <div className="text-xs text-slate-300 mt-0.5">{fcmToast.body}</div>
-          </div>
-          <button onClick={() => setFcmToast(null)} className="text-slate-400 hover:text-white cursor-pointer">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* Mobile Fixed Bottom Navigation */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 pb-safe bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center">
-        {[
-          { id: 'dashboard' as NavModule, label: 'Home', icon: Home },
-          { id: 'planner' as NavModule, label: 'Planner', icon: CalendarDays },
-          { id: 'habits' as NavModule, label: 'Habits', icon: MoonStar },
-          { id: 'money' as NavModule, label: 'Money', icon: Wallet },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const active = activeModule === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveModule(tab.id)}
-              className={`flex flex-col items-center justify-center min-h-[44px] transition ${
-                active ? 'text-violet-600 dark:text-violet-400' : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <Icon className="w-5 h-5" />
-              <span className="text-[10px] font-semibold mt-0.5">{tab.label}</span>
-            </button>
-          );
-        })}
-        <button
-          onClick={() => setMobileMenuOpen(true)}
-          className="flex flex-col items-center justify-center min-h-[44px] text-slate-500 dark:text-slate-400"
-        >
-          <MoreHorizontal className="w-5 h-5" />
-          <span className="text-[10px] font-semibold mt-0.5">More</span>
-        </button>
-      </nav>
-
-      {/* Mobile Slide-Over Drawer */}
-      {mobileMenuOpen && (
-        <div className="lg:hidden fixed inset-0 z-50 flex">
-          <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm" onClick={() => setMobileMenuOpen(false)} />
-          <div className="relative w-72 max-w-[85vw] bg-gradient-to-b from-[#13173a] to-[#0b0e26] text-white h-full flex flex-col shadow-2xl">
-            <div className="p-4 flex items-center justify-between border-b border-white/10">
-              <div className="flex items-center gap-2.5">
-                <img src="/icon.svg" alt="Mera Reminder" className="w-9 h-9 rounded-xl" />
-                <div>
-                  <div className="text-sm font-extrabold text-amber-300">Mera Reminder</div>
-                  <div className="text-[10px] text-indigo-200/80">Plan • Track • Achieve</div>
-                </div>
-              </div>
-              <button onClick={() => setMobileMenuOpen(false)} className="p-2 rounded-lg hover:bg-white/10">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-3 space-y-1">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const active = activeModule === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => { setActiveModule(item.id); setMobileMenuOpen(false); }}
-                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium ${
-                      active ? 'bg-violet-600 text-white' : 'text-indigo-100/80 hover:bg-white/10'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{item.label}</span>
+                <div className="p-4 flex items-center justify-between border-b border-white/10">
+                  <div className="flex items-center gap-2.5">
+                    <img src="/icon.svg" alt="Mera Reminder" className="w-9 h-9 rounded-xl" />
+                    <div>
+                      <div className="text-sm font-extrabold text-amber-300">Mera Reminder</div>
+                      <div className="text-[10px] text-indigo-200/80">Plan • Track • Achieve</div>
+                    </div>
+                  </div>
+                  <button onClick={() => setMobileMenuOpen(false)} className="p-2 rounded-lg hover:bg-white/10 cursor-pointer">
+                    <X className="w-5 h-5" />
                   </button>
-                );
-              })}
-            </div>
-            <div className="p-4 border-t border-white/10">
-              <PWAInstallButton compact />
-            </div>
-          </div>
-        </div>
-      )}
+                </div>
+                <div className="flex-1 overflow-y-auto p-3 space-y-1">
+                  {NAV_ITEMS.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeModule === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        onClick={() => {
+                          setActiveModule(item.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium cursor-pointer ${
+                          active ? 'bg-violet-600 text-white' : 'text-indigo-100/80 hover:bg-white/10'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="p-4 border-t border-white/10 space-y-2.5">
+                  <PWAInstallButton compact />
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    disabled={loggingOut}
+                    className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-rose-500/25 text-indigo-100 hover:text-rose-200 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    {loggingOut ? 'Signing out…' : 'Sign Out'}
+                  </button>
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-      {/* Global Search Modal */}
-      {searchOpen && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-24 bg-slate-950/60 backdrop-blur-sm p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
-            <div className="flex items-center gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800">
-              <Search className="w-4 h-4 text-slate-400" />
-              <input
-                autoFocus
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search tasks, targets, habits, challenges, money..."
-                className="flex-1 bg-transparent text-sm focus:outline-none"
-              />
-              <button onClick={() => setSearchOpen(false)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="max-h-96 overflow-y-auto p-4 space-y-3 text-sm">
-              {!searchQuery.trim() ? (
-                <p className="text-xs text-slate-500 text-center py-6">Start typing to search across your Cloud Firestore workspace.</p>
-              ) : !searchResults ? (
-                <p className="text-xs text-slate-500 text-center py-6">Searching...</p>
-              ) : (
-                <>
-                  {searchResults.tasks.length > 0 && (
-                    <div>
-                      <div className="text-xs font-bold text-slate-400 mb-1">Tasks</div>
-                      {searchResults.tasks.map((t) => (
-                        <button key={t.id} onClick={() => { setActiveModule('planner'); setSearchOpen(false); }} className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex justify-between cursor-pointer">
-                          <span>{t.title}</span><span className="text-xs text-slate-500 tabular-nums">{t.date}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {searchResults.targets.length > 0 && (
-                    <div>
-                      <div className="text-xs font-bold text-slate-400 mb-1">Daily Targets</div>
-                      {searchResults.targets.map((t) => (
-                        <button key={t.id} onClick={() => { setActiveModule('targets'); setSearchOpen(false); }} className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex justify-between cursor-pointer">
-                          <span>{t.title}</span><span className="text-xs text-slate-500 tabular-nums">{t.date}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {searchResults.habits.length > 0 && (
-                    <div>
-                      <div className="text-xs font-bold text-slate-400 mb-1">Habits</div>
-                      {searchResults.habits.map((h) => (
-                        <button key={h.id} onClick={() => { setActiveModule('habits'); setSearchOpen(false); }} className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
-                          {h.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {searchResults.challenges.length > 0 && (
-                    <div>
-                      <div className="text-xs font-bold text-slate-400 mb-1">Challenges</div>
-                      {searchResults.challenges.map((c) => (
-                        <button key={c.id} onClick={() => { setActiveModule('challenges'); setSearchOpen(false); }} className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex justify-between cursor-pointer">
-                          <span>{c.name}</span><span className="text-xs text-slate-500">{c.type}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {[...searchResults.receivables, ...searchResults.payables].length > 0 && (
-                    <div>
-                      <div className="text-xs font-bold text-slate-400 mb-1">Money Records</div>
-                      {[...searchResults.receivables, ...searchResults.payables].map((m) => (
-                        <button key={m.id} onClick={() => { setActiveModule('money'); setSearchOpen(false); }} className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
-                          {m.personName} — {m.reason}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {searchResults.social.length > 0 && (
-                    <div>
-                      <div className="text-xs font-bold text-slate-400 mb-1">Social Posts</div>
-                      {searchResults.social.map((s) => (
-                        <button key={s.id} onClick={() => { setActiveModule('social'); setSearchOpen(false); }} className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex justify-between cursor-pointer">
-                          <span>{s.title}</span><span className="text-xs text-slate-500">{s.platform}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {searchResults.savings.length > 0 && (
-                    <div>
-                      <div className="text-xs font-bold text-slate-400 mb-1">Savings Goals</div>
-                      {searchResults.savings.map((g) => (
-                        <button key={g.id} onClick={() => { setActiveModule('savings'); setSearchOpen(false); }} className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
-                          {g.title}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {Object.values(searchResults).every((arr) => arr.length === 0) && (
-                    <p className="text-xs text-slate-500 text-center py-6">No matching records found.</p>
-                  )}
-                </>
-              )}
-            </div>
+        {/* Global Search Modal */}
+        <ModalSheet open={searchOpen} onClose={() => setSearchOpen(false)}>
+          <div className="flex items-center gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+            <Search className="w-4 h-4 text-slate-400" />
+            <input
+              autoFocus
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search tasks, targets, habits, challenges, money..."
+              className="flex-1 bg-transparent text-sm focus:outline-none text-slate-900 dark:text-white"
+            />
+            <button
+              onClick={() => setSearchOpen(false)}
+              className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-        </div>
-      )}
+          <div className="max-h-96 overflow-y-auto p-4 space-y-3 text-sm">
+            {!cloudReady ? (
+              <p className="text-xs text-slate-500 text-center py-6">Connect MongoDB Atlas to search across your workspace.</p>
+            ) : !searchQuery.trim() ? (
+              <p className="text-xs text-slate-500 text-center py-6">Start typing to search across your workspace.</p>
+            ) : !searchResults ? (
+              <p className="text-xs text-slate-500 text-center py-6">Searching...</p>
+            ) : (
+              <>
+                {searchResults.tasks.length > 0 && (
+                  <div>
+                    <div className="text-xs font-bold text-slate-400 mb-1">Tasks</div>
+                    {searchResults.tasks.map((t) => (
+                      <button
+                        key={t.id}
+                        onClick={() => {
+                          setActiveModule('planner');
+                          setSearchOpen(false);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex justify-between cursor-pointer"
+                      >
+                        <span>{t.title}</span>
+                        <span className="text-xs text-slate-500 tabular-nums">{t.date}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {searchResults.targets.length > 0 && (
+                  <div>
+                    <div className="text-xs font-bold text-slate-400 mb-1">Daily Targets</div>
+                    {searchResults.targets.map((t) => (
+                      <button
+                        key={t.id}
+                        onClick={() => {
+                          setActiveModule('targets');
+                          setSearchOpen(false);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex justify-between cursor-pointer"
+                      >
+                        <span>{t.title}</span>
+                        <span className="text-xs text-slate-500 tabular-nums">{t.date}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {searchResults.habits.length > 0 && (
+                  <div>
+                    <div className="text-xs font-bold text-slate-400 mb-1">Habits</div>
+                    {searchResults.habits.map((h) => (
+                      <button
+                        key={h.id}
+                        onClick={() => {
+                          setActiveModule('habits');
+                          setSearchOpen(false);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        {h.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {searchResults.challenges.length > 0 && (
+                  <div>
+                    <div className="text-xs font-bold text-slate-400 mb-1">Challenges</div>
+                    {searchResults.challenges.map((c) => (
+                      <button
+                        key={c.id}
+                        onClick={() => {
+                          setActiveModule('challenges');
+                          setSearchOpen(false);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex justify-between cursor-pointer"
+                      >
+                        <span>{c.name}</span>
+                        <span className="text-xs text-slate-500">{c.type}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {[...searchResults.receivables, ...searchResults.payables].length > 0 && (
+                  <div>
+                    <div className="text-xs font-bold text-slate-400 mb-1">Money Records</div>
+                    {[...searchResults.receivables, ...searchResults.payables].map((m) => (
+                      <button
+                        key={m.id}
+                        onClick={() => {
+                          setActiveModule('money');
+                          setSearchOpen(false);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        {m.personName} — {m.reason}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {searchResults.social.length > 0 && (
+                  <div>
+                    <div className="text-xs font-bold text-slate-400 mb-1">Social Posts</div>
+                    {searchResults.social.map((s) => (
+                      <button
+                        key={s.id}
+                        onClick={() => {
+                          setActiveModule('social');
+                          setSearchOpen(false);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex justify-between cursor-pointer"
+                      >
+                        <span>{s.title}</span>
+                        <span className="text-xs text-slate-500">{s.platform}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {searchResults.savings.length > 0 && (
+                  <div>
+                    <div className="text-xs font-bold text-slate-400 mb-1">Savings Goals</div>
+                    {searchResults.savings.map((g) => (
+                      <button
+                        key={g.id}
+                        onClick={() => {
+                          setActiveModule('savings');
+                          setSearchOpen(false);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        {g.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {Object.values(searchResults).every((arr) => arr.length === 0) && (
+                  <p className="text-xs text-slate-500 text-center py-6">No matching records found.</p>
+                )}
+              </>
+            )}
+          </div>
+        </ModalSheet>
 
-      <OfflineIndicator />
-    </div>
+        <OfflineIndicator />
+      </div>
+    </MotionConfig>
   );
 }

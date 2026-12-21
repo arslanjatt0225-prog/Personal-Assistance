@@ -1,10 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Plus, Trash2, UserCheck, Wallet, X } from 'lucide-react';
-import { formatCurrency, localTodayIso } from '../lib/api.ts';
-import { formatReadableFirebaseError } from '../lib/firebaseErrors.ts';
+import { formatApiError, formatCurrency, localTodayIso } from '../lib/api.ts';
 import type { MoneyRecordItem, MoneySummary } from '../lib/types.ts';
 import { createMoneyRecord, deleteMoneyRecord, listMoneyRecords, recordMoneyPayment } from '../services/moneyService.ts';
-import { roundCurrency } from '../services/firestoreHelpers.ts';
+import { roundCurrency } from '../lib/helpers.ts';
 
 interface MoneyManagementViewProps {
   uid: string;
@@ -79,7 +78,7 @@ export function MoneyManagementView({ uid, timezone, currency, onDataChanged }: 
         setSelectedPerson(refreshed);
       }
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -109,7 +108,7 @@ export function MoneyManagementView({ uid, timezone, currency, onDataChanged }: 
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -137,7 +136,7 @@ export function MoneyManagementView({ uid, timezone, currency, onDataChanged }: 
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -147,7 +146,7 @@ export function MoneyManagementView({ uid, timezone, currency, onDataChanged }: 
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 

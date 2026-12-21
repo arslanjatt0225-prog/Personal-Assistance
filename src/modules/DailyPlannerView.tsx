@@ -12,11 +12,10 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { formatTimeDisplay, localTodayIso } from '../lib/api.ts';
-import { formatReadableFirebaseError } from '../lib/firebaseErrors.ts';
+import { formatApiError, formatTimeDisplay, localTodayIso } from '../lib/api.ts';
 import type { TaskItem } from '../lib/types.ts';
 import { createTask, deleteTask, listTasks, updateTask } from '../services/taskService.ts';
-import { detectOverlappingTaskIds } from '../services/firestoreHelpers.ts';
+import { detectOverlappingTaskIds } from '../lib/helpers.ts';
 
 interface DailyPlannerViewProps {
   uid: string;
@@ -105,7 +104,7 @@ export function DailyPlannerView({ uid, timezone, timeFormat, taskCategories, on
         overlapCount: overlaps.size,
       });
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     } finally {
       setLoading(false);
     }
@@ -160,7 +159,7 @@ export function DailyPlannerView({ uid, timezone, timeFormat, taskCategories, on
       await loadTasks();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     } finally {
       setSaving(false);
     }
@@ -172,7 +171,7 @@ export function DailyPlannerView({ uid, timezone, timeFormat, taskCategories, on
       await loadTasks();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -182,7 +181,7 @@ export function DailyPlannerView({ uid, timezone, timeFormat, taskCategories, on
       await loadTasks();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -202,7 +201,7 @@ export function DailyPlannerView({ uid, timezone, timeFormat, taskCategories, on
       await loadTasks();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 

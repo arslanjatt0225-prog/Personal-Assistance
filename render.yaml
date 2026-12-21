@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: mera-reminder-api
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3000
+      - key: MONGODB_URI
+        sync: false
+      - key: CORS_ORIGIN
+        value: https://mera-reminder-765fa2.netlify.app
+      - key: APP_URL
+        value: https://mera-reminder-765fa2.netlify.app
+      - key: OWNER_DISPLAY_NAME
+        value: Arslan Jutt
+      - key: OWNER_EMAIL
+        value: arslanjatt0225@gmail.com
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        value: Mera Reminder <noreply@example.com>
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        value: mailto:arslanjatt0225@gmail.com
+      - key: CRON_SECRET
+        generateValue: true

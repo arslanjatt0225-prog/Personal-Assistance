@@ -8,7 +8,7 @@
   status = 200
 
 [[headers]]
-  for = "/firebase-messaging-sw.js"
+  for = "/index.html"
   [headers.values]
     Cache-Control = "no-cache, no-store, must-revalidate"
 
@@ -18,6 +18,6 @@
     Cache-Control = "no-cache, no-store, must-revalidate"
 
 [[headers]]
-  for = "/index.html"
+  for = "/sw-push.js"
   [headers.values]
-    Cache-Control = "no-cache"
+    Cache-Control = "no-cache, no-store, must-revalidate"

@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { BellRing, Plus, Trash2, Vibrate, Volume2 } from 'lucide-react';
-import { formatTimeDisplay, localTodayIso } from '../lib/api.ts';
-import { formatReadableFirebaseError } from '../lib/firebaseErrors.ts';
+import { formatApiError, formatTimeDisplay, localTodayIso } from '../lib/api.ts';
 import type { NotificationCategory, ReminderItem } from '../lib/types.ts';
 import { createReminder, deleteReminder, listReminders, updateReminder } from '../services/reminderService.ts';
 
@@ -38,7 +37,7 @@ export function RemindersView({ uid, timezone, timeFormat, onDataChanged }: Remi
       const res = await listReminders(uid);
       setItems(res);
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -71,7 +70,7 @@ export function RemindersView({ uid, timezone, timeFormat, onDataChanged }: Remi
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -80,7 +79,7 @@ export function RemindersView({ uid, timezone, timeFormat, onDataChanged }: Remi
       await updateReminder(item.id, { active: !item.active });
       await load();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -90,7 +89,7 @@ export function RemindersView({ uid, timezone, timeFormat, onDataChanged }: Remi
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 

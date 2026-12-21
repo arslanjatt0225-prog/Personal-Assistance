@@ -1,104 +1,59 @@
-import {
-  addDoc,
-  collection,
-  deleteDoc,
-  doc,
-  getDocs,
-  limit,
-  query,
-  serverTimestamp,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
-import { auth, db } from '../lib/firebase.ts';
-import { OperationType, handleFirestoreError } from '../lib/firebaseErrors.ts';
+import { apiRequest } from '../lib/api.ts';
 import type { SocialPostItem } from '../lib/types.ts';
-import { sanitizeUrl, summarizeSocial, tsToIso } from './firestoreHelpers.ts';
 
-const COL = 'socialMediaPosts';
+export interface SocialSummary {
+  total: number;
+  published: number;
+  scheduled: number;
+  planned: number;
+  ideas: number;
+  byPlatform: Record<string, { total: number; published: number }>;
+}
 
-function mapPost(id: string, d: Record<string, unknown>): SocialPostItem {
+export async function listSocialPosts(_uid?: string): Promise<{
+  items: SocialPostItem[];
+  summary: SocialSummary;
+}> {
+  const data = await apiRequest<{ items: SocialPostItem[]; summary?: Record<string, unknown> }>('/social');
+  const items = data.items || [];
+  const byPlatform: Record<string, { total: number; published: number }> = {};
+  for (const p of items) {
+    const key = p.platform === 'Other' && p.customPlatform ? p.customPlatform : p.platform;
+    const entry = byPlatform[key] || { total: 0, published: 0 };
+    entry.total++;
+    if (p.status === 'published') entry.published++;
+    byPlatform[key] = entry;
+  }
   return {
-    id,
-    platform: (d.platform as SocialPostItem['platform']) || 'Instagram',
-    customPlatform: d.customPlatform ? String(d.customPlatform) : undefined,
-    title: String(d.title || ''),
-    caption: String(d.caption || ''),
-    contentType: String(d.contentType || 'Post'),
-    scheduledDate: String(d.scheduledDate || ''),
-    scheduledTime: String(d.scheduledTime || '12:00'),
-    status: (d.status as SocialPostItem['status']) || 'idea',
-    publishedUrl: d.publishedUrl ? String(d.publishedUrl) : undefined,
-    notes: d.notes ? String(d.notes) : undefined,
-    publishedAt: d.publishedAt ? tsToIso(d.publishedAt) : undefined,
+    items,
+    summary: {
+      total: items.length,
+      published: items.filter((p) => p.status === 'published').length,
+      scheduled: items.filter((p) => p.status === 'scheduled').length,
+      planned: items.filter((p) => p.status === 'planned').length,
+      ideas: items.filter((p) => p.status === 'idea').length,
+      byPlatform,
+    },
   };
 }
 
-export async function listSocialPosts(uid: string): Promise<{
-  items: SocialPostItem[];
-  summary: ReturnType<typeof summarizeSocial>;
-}> {
-  try {
-    const snap = await getDocs(query(collection(db, COL), where('userId', '==', uid), limit(300)));
-    const items = snap.docs
-      .map((d) => mapPost(d.id, d.data()))
-      .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate) || a.scheduledTime.localeCompare(b.scheduledTime));
-    return { items, summary: summarizeSocial(items) };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, COL, auth.currentUser);
-  }
-}
-
 export async function createSocialPost(input: Omit<SocialPostItem, 'id' | 'publishedAt'>): Promise<string> {
-  const user = auth.currentUser;
-  if (!user) throw new Error('Not signed in.');
-  try {
-    const safeUrl = sanitizeUrl(input.publishedUrl);
-    const ref = await addDoc(collection(db, COL), {
-      userId: user.uid,
-      platform: input.platform,
-      customPlatform: (input.customPlatform || '').trim().slice(0, 40),
-      title: input.title.trim().slice(0, 140),
-      caption: input.caption.trim().slice(0, 2000),
-      contentType: input.contentType.trim().slice(0, 50),
-      scheduledDate: input.scheduledDate,
-      scheduledTime: input.scheduledTime,
-      status: input.status,
-      publishedUrl: safeUrl || '',
-      notes: (input.notes || '').trim().slice(0, 500),
-      publishedAt: input.status === 'published' ? serverTimestamp() : null,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return ref.id;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, COL, user);
-  }
+  const created = await apiRequest<SocialPostItem>('/social', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return created.id;
 }
 
 export async function updateSocialPost(id: string, patch: Partial<Omit<SocialPostItem, 'id'>>) {
-  const user = auth.currentUser;
-  if (!user) throw new Error('Not signed in.');
-  try {
-    const payload: Record<string, unknown> = { ...patch, updatedAt: serverTimestamp() };
-    if (patch.publishedUrl !== undefined) {
-      payload.publishedUrl = sanitizeUrl(patch.publishedUrl) || '';
-    }
-    if (patch.status === 'published') {
-      payload.publishedAt = serverTimestamp();
-    }
-    await updateDoc(doc(db, COL, id), payload);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `${COL}/${id}`, user);
-  }
+  return apiRequest<SocialPostItem>(`/social/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
 }
 
 export async function deleteSocialPost(id: string) {
-  const user = auth.currentUser;
-  if (!user) throw new Error('Not signed in.');
-  try {
-    await deleteDoc(doc(db, COL, id));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `${COL}/${id}`, user);
-  }
+  return apiRequest<{ deletedId: string }>(`/social/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
 }

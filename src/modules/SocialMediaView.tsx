@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, Plus, Share2, Trash2 } from 'lucide-react';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { localTodayIso } from '../lib/api.ts';
-import { formatReadableFirebaseError } from '../lib/firebaseErrors.ts';
+import { formatApiError, localTodayIso } from '../lib/api.ts';
 import type { SocialPostItem } from '../lib/types.ts';
 import { createSocialPost, deleteSocialPost, listSocialPosts, updateSocialPost } from '../services/socialMediaService.ts';
 
@@ -46,7 +45,7 @@ export function SocialMediaView({ uid, timezone }: SocialMediaViewProps) {
       setItems(filtered);
       setStats(res.summary);
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -74,7 +73,7 @@ export function SocialMediaView({ uid, timezone }: SocialMediaViewProps) {
       setPublishedUrl('');
       await load();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -84,7 +83,7 @@ export function SocialMediaView({ uid, timezone }: SocialMediaViewProps) {
       await updateSocialPost(id, patch);
       await load();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -93,7 +92,7 @@ export function SocialMediaView({ uid, timezone }: SocialMediaViewProps) {
       await deleteSocialPost(id);
       await load();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 

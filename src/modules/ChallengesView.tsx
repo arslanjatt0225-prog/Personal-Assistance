@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Award, CheckCircle2, Flame, Plus, Trash2, Trophy, XCircle } from 'lucide-react';
-import { localTodayIso } from '../lib/api.ts';
-import { formatReadableFirebaseError } from '../lib/firebaseErrors.ts';
+import { formatApiError, localTodayIso } from '../lib/api.ts';
 import type { ChallengeItem } from '../lib/types.ts';
 import { createChallenge, deleteChallenge, listChallengesWithEntries, recordChallengeCheckIn } from '../services/challengeService.ts';
 
@@ -44,7 +43,7 @@ export function ChallengesView({ uid, timezone, onDataChanged }: ChallengesViewP
       const res = await listChallengesWithEntries(uid, today);
       setItems(res);
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     } finally {
       setLoading(false);
     }
@@ -75,7 +74,7 @@ export function ChallengesView({ uid, timezone, onDataChanged }: ChallengesViewP
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -93,7 +92,7 @@ export function ChallengesView({ uid, timezone, onDataChanged }: ChallengesViewP
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -103,7 +102,7 @@ export function ChallengesView({ uid, timezone, onDataChanged }: ChallengesViewP
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 

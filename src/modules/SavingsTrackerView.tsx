@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, Award, PiggyBank, Plus, Trash2 } from 'lucide-react';
-import { formatCurrency, localTodayIso } from '../lib/api.ts';
-import { formatReadableFirebaseError } from '../lib/firebaseErrors.ts';
+import { formatApiError, formatCurrency, localTodayIso } from '../lib/api.ts';
 import type { SavingsGoalItem } from '../lib/types.ts';
 import { createSavingsGoal, deleteSavingsGoal, listSavingsGoals, recordSavingsTransaction } from '../services/savingsService.ts';
 
@@ -38,7 +37,7 @@ export function SavingsTrackerView({ uid, timezone, currency, onDataChanged }: S
         completedGoals: completedCount,
       });
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -65,7 +64,7 @@ export function SavingsTrackerView({ uid, timezone, currency, onDataChanged }: S
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -88,7 +87,7 @@ export function SavingsTrackerView({ uid, timezone, currency, onDataChanged }: S
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
@@ -98,7 +97,7 @@ export function SavingsTrackerView({ uid, timezone, currency, onDataChanged }: S
       await load();
       onDataChanged();
     } catch (err) {
-      setError(formatReadableFirebaseError(err));
+      setError(formatApiError(err));
     }
   };
 
